@@ -19,32 +19,41 @@ Sotto is not made or endorsed by Spotify. It needs Spotify Premium.
 Not there: voice and text requests to the DJ, downloads for offline use, video, Jam, and
 rearranging playlists or folders.
 
+## Installing
+
+- **Windows:** run `SottoSetup.exe`. It asks nothing, needs no administrator, and opens Sotto.
+- **macOS:** open `Sotto.dmg` and drag Sotto to Applications.
+
+Neither is signed with a paid certificate yet, so the first start brings a warning. On Windows
+choose *More info*, then *Run anyway*. On macOS open *System Settings > Privacy & Security* and
+choose *Open Anyway*.
+
 ## Setting it up
 
-Once for each computer. Sotto leads through it:
+Once for each computer, in about two minutes:
 
-1. **Get the player.** Sotto downloads Soloist from Spotify and only runs it if Spotify signed it.
-2. **Add your key.** Create one on <https://developer.spotify.com/dashboard/soloist>. Every user
-   needs a key of their own, from an account with Premium. Only Soloist keeps it.
-3. **Link it.** Open Spotify on a phone or computer on the same network, and pick Sotto from its
-   list of devices. After this the Spotify app is not needed any more.
+1. **Sign in.** Sotto opens Spotify's page in the browser; approve it there. Sotto then downloads
+   Soloist from Spotify by itself, and only runs it if Spotify signed it.
+2. **Copy your key.** *Get my key* opens Spotify's page for it. Create one and copy it: Sotto
+   takes it from the clipboard. It looks there only while this step is open. Every user needs a
+   key of their own, from an account with Premium, and only Soloist keeps it.
+3. **Pick Sotto in Spotify.** Play a song in the Spotify app, on this computer or a phone on the
+   same network, and pick Sotto from its list of devices. After this that app is not needed.
 
-Spotify has every Soloist build expire after 90 days. Sotto then offers to download a new one.
+Spotify has every Soloist build expire after 90 days. Sotto then downloads the next one.
 
 ## Building
 
 Rust comes with the version in `rust-toolchain.toml`.
 
-    packaging/macos/bundle.sh                 # macOS: dist/Sotto.app
-    cargo build --release                     # Windows, on Windows
-    cargo zigbuild --release --target x86_64-pc-windows-gnu   # Windows, from macOS
+    packaging/macos/bundle.sh      # dist/Sotto.app
+    packaging/macos/dmg.sh         # dist/Sotto.dmg
+    packaging/windows/build.sh     # dist/SottoSetup.exe, from macOS
 
 The Mac app is signed for the computer it was built on. To hand it to others, sign it with a
 Developer ID and have Apple notarize it. Soloist itself must not be passed on.
 
 Soloist runs on Apple Silicon with macOS 13 or later, and on 64-bit Intel and AMD Windows.
-
-The Windows program has been built but not yet run on a Windows computer.
 
 ## How it is made
 

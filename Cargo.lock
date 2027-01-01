@@ -4991,7 +4991,6 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
- "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
@@ -5179,8 +5178,9 @@ dependencies = [
 
 [[package]]
 name = "sotto"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
+ "arboard",
  "bytes",
  "env_logger",
  "futures-util",
@@ -5197,7 +5197,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "protobuf",
- "raw-window-handle",
  "serde",
  "serde_json",
  "slint",

@@ -27,23 +27,92 @@ pub fn to_front(window: &slint::Window) {
     });
 }
 
-/// The window's handle, which Windows wants for the media keys.
-pub fn handle(window: &slint::Window) -> Option<*mut std::ffi::c_void> {
+/// Brings a window back whose title bar is on no screen.
+pub fn on_screen(window: &slint::Window) {
+    window.with_winit_window(|w| {
+        let (Ok(at), size) = (w.outer_position(), w.outer_size()) else {
+            return;
+        };
+        // The middle of the title bar, where it is taken hold of
+        let (x, y) = (at.x + size.width as i32 / 2, at.y + 12);
+        let mut screens = w.available_monitors().peekable();
+        if screens.peek().is_none() {
+            return;
+        }
+        let seen = screens.any(|m| {
+            let (from, size) = (m.position(), m.size());
+            (from.x..from.x + size.width as i32).contains(&x)
+                && (from.y..from.y + size.height as i32).contains(&y)
+        });
+        if !seen
+            && let Some(m) = w
+                .primary_monitor()
+                .or_else(|| w.available_monitors().next())
+        {
+            let from = m.position();
+            w.set_outer_position(winit::dpi::PhysicalPosition::new(from.x + 80, from.y + 80));
+        }
+    });
+}
+
+/// The window Windows ties the media keys to. Sotto's own comes and goes, so this is one that
+/// never shows and lasts as long as the program.
+pub fn media_window() -> Option<*mut std::ffi::c_void> {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        window
-            .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
-                RawWindowHandle::Win32(h) => Some(h.hwnd.get() as *mut std::ffi::c_void),
-                _ => None,
-            })
-            .flatten()
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPED};
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "Sotto\0".encode_utf16().collect();
+        // SAFETY: a window of a class Windows provides, with valid, terminated names
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        (!window.is_null()).then_some(window)
     }
     #[cfg(not(windows))]
-    {
-        let _ = window;
-        None
-    }
+    None
+}
+
+/// Leaves a note when Sotto crashes, and on Windows says so: there it would just be gone.
+pub fn on_crash(file: PathBuf) {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        usual(info);
+        let what = format!("Sotto {}: {info}\n", env!("CARGO_PKG_VERSION"));
+        let _ = std::fs::write(&file, &what);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let text = wide(&format!(
+                "Sotto ran into a problem and has to close.\n\n{what}\nThis is also in {}",
+                file.display()
+            ));
+            let title = wide("Sotto");
+            // SAFETY: valid, terminated texts
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+    }));
 }
 
 /// Where the sign-in and settings live, and what can be thrown away.
@@ -131,6 +200,69 @@ pub fn release_memory() {
     }
 }
 
+/// Only one Sotto runs at a time. A second one has the first show its window, and is told `false`.
+/// macOS sees to this itself.
+#[cfg(windows)]
+pub fn first() -> bool {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0},
+        System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
+    };
+    let name: Vec<u16> = "Local\\Sotto.Show\0".encode_utf16().collect();
+    // SAFETY: a valid, terminated name. The handle stays open for as long as the program runs.
+    let (event, existed) = unsafe {
+        let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        (event, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if event.is_null() {
+        return true;
+    }
+    if existed {
+        // SAFETY: a valid handle
+        unsafe { SetEvent(event) };
+        return false;
+    }
+    let event = event as usize;
+    std::thread::spawn(move || {
+        // SAFETY: as above. Waiting costs nothing.
+        while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
+            let _ = slint::invoke_from_event_loop(|| crate::app::with(crate::app::App::show));
+        }
+    });
+    true
+}
+
+/// What the user calls this computer.
+pub fn computer() -> String {
+    let name = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        let asked = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .output();
+        asked.ok().and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    name.map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "this computer".into())
+}
+
+/// Whether Spotify's own app is here to link the player with.
+pub fn has_spotify() -> bool {
+    let mut look = if cfg!(windows) {
+        let mut c = std::process::Command::new("reg.exe");
+        c.args(["query", r"HKCR\spotify"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("/usr/bin/open");
+        c.args(["-Ra", "Spotify"]);
+        c
+    };
+    crate::soloist::quiet(&mut look)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 /// Opens one of Sotto's own links in the browser.
 pub fn open_page(url: &'static str) {
     let program = if cfg!(windows) {
@@ -152,7 +284,18 @@ pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAt
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use winit::{
+            dpi::PhysicalSize,
+            platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+            window::Icon,
+        };
+        // The program's own icon, number 1 in sotto.rc
+        let icon = |size| Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok();
+        a.with_window_icon(icon(32)).with_taskbar_icon(icon(256))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     a
 }
 

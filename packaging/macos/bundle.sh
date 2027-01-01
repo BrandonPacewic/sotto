@@ -9,6 +9,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/sotto" "$app/Contents/MacOS/"
 cp packaging/macos/Info.plist "$app/Contents/"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 [ -f packaging/macos/Sotto.icns ] && cp packaging/macos/Sotto.icns "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 echo "$app"

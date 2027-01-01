@@ -16,11 +16,16 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn new(window: &slint::Window, tx: UnboundedSender<Cmd>) -> Option<Self> {
+    pub fn new(tx: UnboundedSender<Cmd>) -> Option<Self> {
+        let hwnd = crate::platform::media_window();
+        if cfg!(windows) && hwnd.is_none() {
+            log::warn!("media keys: no window for them");
+            return None;
+        }
         let config = PlatformConfig {
             display_name: "Sotto",
             dbus_name: "sotto",
-            hwnd: crate::platform::handle(window),
+            hwnd,
         };
         let mut controls = MediaControls::new(config)
             .inspect_err(|e| log::warn!("media keys: {e:?}"))

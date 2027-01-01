@@ -1,6 +1,6 @@
 [package]
 name = "sotto"
-version = "0.1.0"
+version = "0.2.2"
 edition = "2024"
 description = "A featherweight native Spotify Premium client"
 license = "MIT"
@@ -22,9 +22,10 @@ http-body-util = "0.1"
 protobuf = "3.7"
 zune-jpeg = "0.5"
 memmap2 = "0.9"
+arboard = { version = "3.7", default-features = false }
 iana-time-zone = "0.1"
 souvlaki = { version = "0.9.3", default-features = false }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = { version = "=1.19.1", default-features = false, features = ["compat-1-18"] }
@@ -39,8 +40,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(windows)'.dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["system-tray"] }
-raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_SystemServices"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [patch.crates-io]
 softbuffer = { path = "vendor/softbuffer" }

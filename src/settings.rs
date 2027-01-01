@@ -17,6 +17,8 @@ pub struct Settings {
     pub device_id: String,
     pub width: f32,
     pub height: f32,
+    /// Where the window was, in pixels of the screens.
+    pub place: Option<(i32, i32)>,
 }
 
 impl Default for Settings {
@@ -26,10 +28,11 @@ impl Default for Settings {
             background: true,
             cache_mb: 1000,
             volume: u16::MAX / 2,
-            device_name: "Sotto".into(),
+            device_name: format!("Sotto ({})", crate::platform::computer()),
             device_id: String::new(),
             width: 1120.0,
             height: 740.0,
+            place: None,
         }
     }
 }
@@ -40,6 +43,10 @@ impl Settings {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        // Before 0.2 all computers had the same name, and could not be told apart
+        if s.device_name == "Sotto" {
+            s.device_name = Self::default().device_name;
+        }
         if s.device_id.is_empty() {
             s.device_id = librespot_core::SessionConfig::default().device_id;
             s.save(file);

@@ -17,7 +17,12 @@ slint::include_modules!();
 
 fn main() {
     env_logger::init();
+    #[cfg(windows)]
+    if !platform::first() {
+        return;
+    }
     let (data, cache) = platform::dirs();
+    platform::on_crash(data.join("crash.txt"));
     let settings_file = data.join("settings.json");
     let settings = settings::Settings::load(&settings_file);
 

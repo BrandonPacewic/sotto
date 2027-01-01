@@ -113,10 +113,6 @@ pub enum Cmd {
         track: Option<Box<str>>,
         shuffle: Option<bool>,
     },
-    PlayTracks {
-        tracks: Vec<String>,
-        index: usize,
-    },
     Radio(Box<str>),
     Toggle,
     Pause,
@@ -155,6 +151,8 @@ pub enum Cmd {
     GetPlayer,
     /// The user's key for it.
     PlayerKey(Box<str>),
+    /// Asks for the key anew.
+    ChangeKey,
     Quit,
 }
 
@@ -229,6 +227,8 @@ struct Player {
     files: Arc<soloist::Files>,
     running: Option<Soloist>,
     setup: Setup,
+    /// It was downloaded since Sotto started: do that once by itself, not over and over.
+    fetched: bool,
     /// When it was last started, to not do that over and over.
     started: Option<Instant>,
     said: (mpsc::UnboundedSender<Said>, mpsc::UnboundedReceiver<Said>),
@@ -244,6 +244,7 @@ impl Player {
             files: Arc::new(files),
             running: None,
             started: None,
+            fetched: false,
             said: mpsc::unbounded_channel(),
             id: None,
             emit: emit.clone(),
@@ -307,7 +308,17 @@ impl Player {
         }
     }
 
+    /// Starts the player, and gets it first where it is missing or too old.
+    fn ready(&mut self, settings: &Settings, session: &Session) {
+        if self.files.setup() == Setup::Missing && !self.fetched {
+            self.download(session);
+        } else {
+            self.start(settings);
+        }
+    }
+
     fn download(&mut self, session: &Session) {
+        self.fetched = true;
         self.is(Setup::Downloading);
         let (files, session, said) = (self.files.clone(), session.clone(), self.said.0.clone());
         tokio::spawn(async move {
@@ -519,7 +530,7 @@ async fn connected(
     tokio::spawn(async move { library(&of).await });
     match &player.running {
         Some(running) => running.send("get_state", soloist::no_fields()),
-        None => player.start(settings),
+        None => player.ready(settings, &session),
     }
     let mut alive = tokio::time::interval(Duration::from_secs(60));
 
@@ -550,7 +561,15 @@ async fn connected(
             Some(cluster) = first.recv() => state.cluster(&cluster, player),
             Some(track) = state.resolved.1.recv() => state.track_resolved(track),
             Some(said) = player.said.1.recv() => match said {
-                Said::Setup(setup) => player.heard(setup, settings),
+                Said::Setup(Setup::Missing) => {
+                    // Too old: each works for 90 days
+                    player.running = None;
+                    player.files.expired();
+                    player.ready(settings, &session);
+                }
+                Said::Setup(setup) => {
+                    player.heard(setup, settings)
+                }
                 Said::Installed(Ok(())) => player.start(settings),
                 Said::Installed(Err(e)) => player.is(Setup::Failed(e)),
                 Said::Json(v) => {
@@ -575,6 +594,10 @@ async fn connected(
                     Setup::Missing => player.download(&session),
                     _ => player.start(settings),
                 },
+                Some(Cmd::ChangeKey) => {
+                    player.stop().await;
+                    player.is(Setup::NoKey);
+                }
                 Some(Cmd::PlayerKey(key)) => match player.files.save_key(&key) {
                     Ok(()) => player.start(settings),
                     Err(e) => emit(Event::Notice(e)),
@@ -591,6 +614,15 @@ async fn connected(
             break End::Lost;
         }
     };
+    if matches!(end, End::Quit)
+        && state.local
+        && state.now.playing
+        && let Some(running) = &player.running
+    {
+        // Spotify keeps the place in a song when it is paused, not when its player just goes
+        running.send("pause", soloist::no_fields());
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
     session.dealer().close().await;
     session.shutdown();
     let mut last = state.now;
@@ -608,6 +640,9 @@ fn context(uri: &str, url: &str, liked: &str) -> Box<str> {
         DJ.into()
     } else if uri.ends_with(":collection") || (!liked.is_empty() && uri == liked) {
         LIKED.into()
+    } else if let Some((_, id)) = uri.split_once(":artist_") {
+        // An artist's popular songs are a list with a name of its own
+        format!("spotify:artist:{id}").into()
     } else {
         uri.into()
     }
@@ -976,17 +1011,6 @@ impl State {
                     "endpoint": "play", "context": { "uri": context, "url": url }, "options": options,
                 }));
             }
-            Cmd::PlayTracks { tracks, index } => {
-                let tracks: Vec<Value> = tracks.iter().map(|t| json!({ "uri": t })).collect();
-                self.play(
-                    player,
-                    json!({
-                        "endpoint": "play",
-                        "context": { "pages": [{ "tracks": tracks }] },
-                        "options": { "skip_to": { "track_index": index } },
-                    }),
-                );
-            }
             Cmd::Radio(uri) => {
                 let emit = self.shared.emit.clone();
                 self.spawn(|s| async move {
@@ -1083,9 +1107,10 @@ impl State {
             Cmd::Queue(uri) => {
                 if self.device.is_none() && !self.local {
                     return self.command(
-                        Cmd::PlayTracks {
-                            tracks: vec![uri.into()],
-                            index: 0,
+                        Cmd::Play {
+                            context: uri,
+                            track: None,
+                            shuffle: Some(false),
                         },
                         player,
                     );
@@ -1241,6 +1266,7 @@ impl State {
             | Cmd::Settings(_)
             | Cmd::GetPlayer
             | Cmd::PlayerKey(_)
+            | Cmd::ChangeKey
             | Cmd::Quit => {}
         }
     }
@@ -1651,4 +1677,24 @@ async fn picture(s: &Shared, key: &images::Key) -> Option<images::Pixels> {
         }
     };
     images::decode(&bytes, key.size, key.radius)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_go_by_the_names_sotto_has_for_them() {
+        let name =
+            |uri: &str, url: &str| context(uri, url, "spotify:playlist:37i9liked").to_string();
+        assert_eq!(name("spotify:user:me:collection", ""), LIKED);
+        assert_eq!(name("spotify:playlist:37i9liked", ""), LIKED);
+        assert_eq!(
+            name("x", "hm://lexicon-session-provider/context-resolve"),
+            DJ
+        );
+        let popular = "spotify:list:popular-release-segments-main-roles:artist_4Z8W";
+        assert_eq!(name(popular, ""), "spotify:artist:4Z8W");
+        assert_eq!(name("spotify:album:a", ""), "spotify:album:a");
+    }
 }

@@ -72,6 +72,8 @@ export global App {
     in property <int> player;
     in property <string> player-note;
     in-out property <bool> setting-up;
+    in property <string> device-name; // as Spotify's apps list this computer
+    in property <bool> has-spotify; // its app is on this computer
     // side panel: "", queue, lyrics, friends, devices
     in property <string> panel;
     in property <[RowData]> queue;
@@ -607,6 +609,16 @@ component SettingsView inherits Rectangle {
                     text: "Sign out";
                     clicked => {
                         App.act("logout", "", 0);
+                    }
+                }
+            }
+            SettingRow {
+                name: "Quit";
+                about: App.mac ? "Stops the music and closes Sotto. Also Cmd+Q." : "Stops the music and closes Sotto. Also Ctrl+Q.";
+                Button {
+                    text: "Quit Sotto";
+                    clicked => {
+                        App.act("quit", "", 0);
                     }
                 }
             }
@@ -1312,9 +1324,9 @@ component Welcome inherits Rectangle {
             }
         }
         Label {
-            text: App.sign-in-note != "" ? App.sign-in-note : "Opens your browser. You need Spotify Premium.";
+            text: App.sign-in-note != "" ? App.sign-in-note : "Opens your browser. You need Spotify Premium. Sotto then downloads Spotify's player, 11 MB.";
             font-size: 12px;
-            color: Theme.faint;
+            color: Theme.dim;
             horizontal-alignment: center;
         }
     }
@@ -1429,13 +1441,12 @@ component Step inherits HorizontalLayout {
     }
 }
 
-// Sets up Spotify's player: a download, a key, and picking it once in a Spotify app.
+// Sets up Spotify's player. What can be done without the user is: the download starts by itself,
+// the key is taken from the clipboard once copied, and the dialog goes when all is well.
 component PlayerDialog inherits Rectangle {
     background: #000000a0;
+    property <bool> keyed: App.player >= 3 && App.player <= 5;
     TouchArea {
-        clicked => {
-            App.setting-up = false;
-        }
         scroll-event(e) => {
             accept
         }
@@ -1452,26 +1463,26 @@ component PlayerDialog inherits Rectangle {
             VerticalLayout {
                 spacing: 6px;
                 Label {
-                    text: "Set up the player";
+                    text: App.player == 5 ? "All set" : "Two steps, once";
                     font-size: 20px;
                     font-weight: 800;
                 }
                 Text {
-                    text: "Music plays through Soloist, Spotify's own player. This takes a few minutes, once for each computer.";
+                    text: App.player == 5 ? "Pick something to play." : "Your music plays through Soloist, Spotify's own player. Spotify wants to know it is yours.";
                     color: Theme.dim;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
             }
-            Step {
-                number: "1";
-                text: "Get the player";
-                about: App.player == 1 ? "Downloading from Spotify…" : App.player == 6 ? App.player-note : "An 11 MB download from Spotify.";
-                now: App.player <= 1 || App.player == 6;
-                done: !self.now;
-                if App.player == 0 || App.player == 6: HorizontalLayout {
+            if App.player <= 1 || App.player == 6: VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: App.player == 6 ? App.player-note : "Getting the player from Spotify…";
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if App.player != 1: HorizontalLayout {
                     alignment: start;
-                    padding-top: 8px;
                     Button {
                         primary: true;
                         text: App.player == 6 ? "Try again" : "Download";
@@ -1482,48 +1493,64 @@ component PlayerDialog inherits Rectangle {
                 }
             }
             Step {
-                number: "2";
-                text: "Add your key";
-                about: "Spotify gives each Premium user a key of their own. Sign in on its page, create one, and paste it here. Only the player keeps it.";
+                number: "1";
+                text: root.keyed ? "Key added" : "Copy your key";
+                about: "Sign in on Spotify's page, create a key and copy it. Sotto picks it up by itself." + (App.mac ? "" : " If Windows asks about network access for Soloist, allow it.");
                 now: App.player == 2;
-                done: App.player >= 3 && App.player <= 5;
+                done: root.keyed;
                 if App.player == 2: VerticalLayout {
                     padding-top: 8px;
                     spacing: 10px;
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            primary: true;
+                            text: "Get my key";
+                            clicked => {
+                                App.act("key-page", "", 0);
+                            }
+                        }
+                    }
                     secret := Field {
-                        hint: "Paste your key";
+                        hint: "Or paste it here";
                         secret: true;
                         accepted(t) => {
                             App.act("player-key", t, 0);
                             self.text = "";
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 8px;
-                        Button {
-                            primary: true;
-                            text: "Save key";
-                            clicked => {
-                                App.act("player-key", secret.text, 0);
-                                secret.text = "";
-                            }
-                        }
-                        Button {
-                            text: "Open Spotify's page";
-                            clicked => {
-                                App.act("key-page", "", 0);
-                            }
-                        }
-                    }
                 }
             }
             Step {
-                number: "3";
-                text: App.player == 5 ? "Linked to your account" : "Link it to your account";
-                about: App.player == 3 ? "Starting the player…" : "Open Spotify on your phone or computer, on the same network. Open its list of devices and pick Sotto. After this once, you don't need that app any more.";
+                number: "2";
+                text: App.player == 5 ? "Linked to your account" : "Pick " + App.device-name + " in Spotify";
+                about: App.player == 3 ? "Starting the player…" : App.has-spotify ? "Play any song in Spotify, open its list of devices and pick " + App.device-name + ". After that you don't need Spotify any more." : "Open Spotify on your phone, on the same Wi-Fi. Play any song, open the list of devices and pick " + App.device-name + ".";
                 now: App.player == 3 || App.player == 4;
                 done: App.player == 5;
+                if App.player == 4: Text {
+                    text: "Not in the list? Start a song in Spotify first. " + (App.mac ? "A VPN or another network can also hide it." : "From a phone, Windows Firewall has to allow Soloist; the Spotify app on this computer finds it either way.");
+                    font-size: 12px;
+                    color: Theme.faint;
+                    wrap: word-wrap;
+                }
+                if App.player == 4: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-top: 10px;
+                    if App.has-spotify: Button {
+                        primary: true;
+                        text: "Open Spotify";
+                        clicked => {
+                            App.act("open-spotify", "", 0);
+                        }
+                    }
+                    Button {
+                        text: "Use another key";
+                        clicked => {
+                            App.act("change-key", "", 0);
+                        }
+                    }
+                }
             }
             HorizontalLayout {
                 alignment: end;
@@ -1689,6 +1716,10 @@ export component MainWindow inherits Window {
                 }
                 if (e.text == "r") {
                     App.act("repeat", "", 0);
+                    return accept;
+                }
+                if (e.text == "q" && !App.mac) {
+                    App.act("quit", "", 0);
                     return accept;
                 }
                 if (e.text == ",") {

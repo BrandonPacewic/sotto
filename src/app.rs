@@ -124,6 +124,10 @@ pub struct App {
     player: Setup,
     /// The set-up was offered since the app started.
     offered: bool,
+    /// Looks for the key in the clipboard while that is asked for.
+    watch: Timer,
+    /// What the clipboard held before.
+    clipboard: String,
     menu_for: Option<Target>,
 
     pictures: Pictures,
@@ -177,6 +181,8 @@ pub fn start(
         stage: 0,
         player: Setup::Starting,
         offered: false,
+        watch: Timer::default(),
+        clipboard: String::new(),
         menu_for: None,
         pictures: Pictures::default(),
         visible: false,
@@ -316,21 +322,31 @@ impl App {
             slint::CloseRequestResponse::KeepWindowShown
         });
         platform::watch(window.window(), |visible| with(move |a| a.seen(visible)));
+        if let Some((x, y)) = self.settings.place {
+            window
+                .window()
+                .set_position(slint::PhysicalPosition::new(x, y));
+        }
         if let Err(e) = window.show() {
             log::error!("no window: {e}");
             let _ = slint::quit_event_loop();
             return;
         }
         window.invoke_focus_keys();
+        // The screen it was on may be gone
+        Timer::single_shot(Duration::from_millis(100), || {
+            with(|a| {
+                if let Some(w) = &a.window {
+                    platform::on_screen(w.window());
+                }
+            });
+        });
         // What was told while the window was made came before there was anyone to listen
         (self.width, self.list.view) = (window.get_page_width(), window.get_page_height());
         self.window = Some(window);
         self.visible = true;
         if self.media.is_none() {
-            self.media = self
-                .window
-                .as_ref()
-                .and_then(|w| Media::new(w.window(), self.tx.clone()));
+            self.media = Media::new(self.tx.clone());
         }
         self.show_stage(None);
         self.show_settings();
@@ -349,6 +365,11 @@ impl App {
             let size = w.window().size().to_logical(w.window().scale_factor());
             if size.width > 100.0 && size.height > 100.0 {
                 (self.settings.width, self.settings.height) = (size.width, size.height);
+                let at = w.window().position();
+                // A minimised window is far off every screen on Windows
+                if !w.window().is_minimized() {
+                    self.settings.place = Some((at.x, at.y));
+                }
             }
         }
     }
@@ -375,7 +396,6 @@ impl App {
         self.kept = vec![];
         self.pictures = Pictures::default();
         self.lyrics = None;
-        self.panel = "";
         self.list = List::new();
         self.side = List::new();
         self.queue_list = List::new();
@@ -483,6 +503,8 @@ impl App {
             && let Some(w) = &self.window
         {
             w.invoke_set_search("".into());
+            // The keyboard is for the player again, not for the field
+            w.invoke_focus_keys();
         }
         self.place = place;
         self.restore = offset;
@@ -1160,62 +1182,28 @@ impl App {
     }
 
     fn play_row(&mut self, list: &str, i: usize) {
-        if list == "queue" {
-            let uris: Vec<String> = self
-                .queue
-                .iter()
-                .skip(i)
-                .map(|t| t.uri.to_string())
-                .collect();
-            let Some(first) = uris.first().cloned() else {
-                return;
-            };
-            let context = self.now.context.clone();
-            let known = ["playlist", "album", "show", "collection"]
-                .iter()
-                .any(|k| context.contains(&format!(":{k}")));
-            self.send(if known {
-                Cmd::Play {
-                    context,
-                    track: Some(first.as_str().into()),
-                    shuffle: None,
-                }
-            } else {
-                Cmd::PlayTracks {
-                    tracks: uris,
-                    index: 0,
-                }
-            });
-            return;
-        }
-        let Some(page) = &self.page else { return };
-        let Some(track) = page.tracks.get(i).and_then(Option::as_ref) else {
+        let Some(track) = self.row_track(list, i) else {
             return;
         };
         if !track.playable {
             self.notice("Spotify doesn't offer this where you are.");
             return;
         }
-        match &page.content.hero {
-            Some(h) if !h.uri.starts_with("spotify:artist:") => self.send(Cmd::Play {
-                context: h.uri.clone(),
-                track: Some(track.uri.clone()),
-                shuffle: None,
-            }),
-            _ => {
-                let tracks: Vec<&Track> = page
-                    .tracks
-                    .iter()
-                    .flatten()
-                    .filter(|t| t.playable)
-                    .collect();
-                let index = tracks.iter().position(|t| t.uri == track.uri).unwrap_or(0);
-                self.send(Cmd::PlayTracks {
-                    tracks: tracks.iter().map(|t| t.uri.to_string()).collect(),
-                    index,
-                });
+        let from = if list == "queue" {
+            if *self.now.context == *DJ {
+                // It has an order of its own, and only goes on
+                match i {
+                    0 => self.send(Cmd::Next),
+                    _ => self.notice("The DJ decides what comes after."),
+                }
+                return;
             }
-        }
+            Some(self.now.context.clone())
+        } else {
+            let hero = self.page.as_ref().and_then(|p| p.content.hero.as_ref());
+            hero.map(|h| h.uri.clone())
+        };
+        self.send(play_from(from, &track));
     }
 
     fn row_track(&self, list: &str, i: usize) -> Option<Track> {
@@ -1245,17 +1233,9 @@ impl App {
     // ---- what the user does ----
 
     fn open_uri(&mut self, uri: &str) {
-        if let Some(id) = uri.strip_prefix("spotify:track:") {
+        if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
             // A song has no page here: it is played
-            self.send(Cmd::PlayTracks {
-                tracks: vec![format!("spotify:track:{id}")],
-                index: 0,
-            });
-        } else if uri.starts_with("spotify:episode:") {
-            self.send(Cmd::PlayTracks {
-                tracks: vec![uri.into()],
-                index: 0,
-            });
+            self.send(alone(uri));
         } else if uri == DJ {
             // It has no list of songs to show
             self.send(if self.is_context(DJ) {
@@ -1278,6 +1258,9 @@ impl App {
             "login" => {
                 self.send(Cmd::Login);
                 self.show_stage(Some("Finish signing in in your browser.".into()));
+            }
+            "quit" => {
+                let _ = slint::quit_event_loop();
             }
             "logout" => self.send(Cmd::Logout),
             "go" => {
@@ -1330,10 +1313,7 @@ impl App {
                     });
                 }
             }
-            "play-track" => self.send(Cmd::PlayTracks {
-                tracks: vec![arg.into()],
-                index: 0,
-            }),
+            "play-track" => self.send(alone(arg)),
             "open-artist" | "open-album" => {
                 if let Some(t) = self.row_track(arg, i) {
                     let uri = if what == "open-album" || t.artist_uri.is_empty() {
@@ -1384,6 +1364,8 @@ impl App {
             "jump" => self.send(Cmd::Jump),
             "get-player" => self.send(Cmd::GetPlayer),
             "player-key" => self.send(Cmd::PlayerKey(arg.into())),
+            "change-key" => self.send(Cmd::ChangeKey),
+            "open-spotify" => platform::open_page("spotify:"),
             "key-page" => platform::open_page("https://developer.spotify.com/dashboard/soloist"),
             "next" => self.send(Cmd::Next),
             "previous" => self.send(Cmd::Previous),
@@ -1494,8 +1476,55 @@ impl App {
             Setup::Ready => (5, ""),
             Setup::Failed(why) => (6, why.as_str()),
         };
+        if self.player == Setup::NotLinked {
+            ui.set_has_spotify(platform::has_spotify());
+        }
+        ui.set_device_name(self.settings.device_name.as_str().into());
         ui.set_player(step);
         ui.set_player_note(note.into());
+    }
+
+    /// Linked: says so, comes back from behind Spotify, and lets the user get on.
+    fn all_set(&self) {
+        if let Some(w) = &self.window {
+            platform::to_front(w.window());
+        }
+        Timer::single_shot(Duration::from_millis(1800), || {
+            with(|a| {
+                if let Some(ui) = a.ui() {
+                    ui.set_setting_up(false);
+                }
+            });
+        });
+    }
+
+    /// Takes the key when the user copies it on Spotify's page. Looks at the clipboard only
+    /// while the set-up asks for the key, and only at what is copied from then on.
+    fn watch_clipboard(&mut self) {
+        if self.player != Setup::NoKey {
+            self.watch.stop();
+            self.clipboard.clear();
+            return;
+        }
+        self.clipboard = clipboard();
+        self.watch
+            .start(TimerMode::Repeated, Duration::from_millis(700), || {
+                with(|a| {
+                    if !a.ui().is_some_and(|ui| ui.get_setting_up()) {
+                        return;
+                    }
+                    let now = clipboard();
+                    if now != a.clipboard {
+                        if looks_like_key(&now) {
+                            a.send(Cmd::PlayerKey(now.trim().into()));
+                            if let Some(w) = &a.window {
+                                platform::to_front(w.window());
+                            }
+                        }
+                        a.clipboard = now;
+                    }
+                });
+            });
     }
 
     fn set_up(&self) {
@@ -1811,19 +1840,16 @@ impl App {
             }
             Event::Notice(text) => self.notice(&text),
             Event::Player(setup) => {
-                let linked = self.player == Setup::NotLinked && setup == Setup::Ready;
-                self.player = setup;
+                let was = std::mem::replace(&mut self.player, setup);
                 self.show_player();
-                if linked {
-                    self.notice("The player is ready");
-                }
-                let wanting = matches!(
-                    self.player,
-                    Setup::Missing | Setup::NoKey | Setup::NotLinked
-                );
-                if wanting && !self.offered {
-                    self.offered = true;
-                    self.set_up();
+                self.watch_clipboard();
+                match (&was, &self.player) {
+                    (Setup::NotLinked, Setup::Ready) => self.all_set(),
+                    (_, Setup::NoKey | Setup::NotLinked) if !self.offered => {
+                        self.offered = true;
+                        self.set_up();
+                    }
+                    _ => {}
                 }
             }
             Event::NeedsPlayer if self.player == Setup::Starting => {
@@ -1915,6 +1941,53 @@ impl App {
     }
 }
 
+/// One song or episode, and nothing after it.
+fn alone(uri: &str) -> Cmd {
+    Cmd::Play {
+        context: uri.into(),
+        track: None,
+        shuffle: Some(false),
+    }
+}
+
+/// Starts a song where the music then goes on: the list it was picked from, or else, as the player
+/// knows no lists but Spotify's own, its album or podcast.
+fn play_from(from: Option<Box<str>>, track: &Track) -> Cmd {
+    let single = |uri: &str| {
+        uri.is_empty() || uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:")
+    };
+    let context = from
+        .filter(|uri| !single(uri))
+        .unwrap_or_else(|| track.album_uri.clone());
+    if single(&context) {
+        return alone(&track.uri);
+    }
+    Cmd::Play {
+        context,
+        track: Some(track.uri.clone()),
+        shuffle: None,
+    }
+}
+
+fn clipboard() -> String {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.get_text())
+        .unwrap_or_default()
+}
+
+/// One long word of letters and digits, as keys are: not an address, a sentence or a password
+/// of ordinary length.
+fn looks_like_key(text: &str) -> bool {
+    let text = text.trim();
+    (24..=4096).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.=+/".contains(&b))
+        && text.bytes().any(|b| b.is_ascii_digit())
+        && text.bytes().any(|b| b.is_ascii_alphabetic())
+        && !text.starts_with("www.")
+}
+
 fn glyph(c: &Card) -> i32 {
     match &*c.uri {
         LIKED => 1,
@@ -1927,6 +2000,46 @@ fn glyph(c: &Card) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn songs_start_from_something_that_goes_on() {
+        let track = Track {
+            uri: "spotify:track:t".into(),
+            album_uri: "spotify:album:a".into(),
+            ..Default::default()
+        };
+        let context =
+            |from: Option<&str>, track: &Track| match play_from(from.map(Into::into), track) {
+                Cmd::Play { context, track, .. } => (context.to_string(), track.is_some()),
+                other => panic!("{other:?}"),
+            };
+        let playlist = "spotify:playlist:p";
+        assert_eq!(context(Some(playlist), &track), (playlist.into(), true));
+        for from in [None, Some(""), Some("spotify:track:x")] {
+            assert_eq!(context(from, &track), ("spotify:album:a".into(), true));
+        }
+        let lone = Track {
+            uri: "spotify:track:t".into(),
+            ..Default::default()
+        };
+        assert_eq!(context(None, &lone), ("spotify:track:t".into(), false));
+    }
+
+    #[test]
+    fn keys_are_told_from_other_things_copied() {
+        assert!(looks_like_key(" 3f2a9c0d1e4b5a69788796a5b4c3d2e1\n"));
+        assert!(looks_like_key("sk_AbCdEfGhIjKlMnOpQrStUvWx-0123"));
+        for other in [
+            "",
+            "short1",
+            "https://developer.spotify.com/dashboard/soloist1",
+            "a sentence with 1 number and many words",
+            "someone.with.a.long.name1@example.com",
+            "onlylettersonlylettersonlyletters",
+        ] {
+            assert!(!looks_like_key(other), "{other}");
+        }
+    }
 
     #[test]
     fn links_are_recognised() {

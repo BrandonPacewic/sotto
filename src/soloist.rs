@@ -92,6 +92,16 @@ impl Files {
         self.read(".device_id").map(Into::into)
     }
 
+    /// Makes way for a newer build.
+    pub fn expired(&self) {
+        let _ = std::fs::remove_file(self.program());
+    }
+
+    /// Whether it was linked to an account before.
+    fn linked(&self) -> bool {
+        self.data.join("settings").exists()
+    }
+
     /// Removes the key and the sign-in.
     pub fn forget(&self) {
         let _ = std::fs::remove_dir_all(&self.data);
@@ -242,32 +252,85 @@ impl Soloist {
 }
 
 /// Ends the player when Sotto is done with it, however that comes about.
-struct Process(Child);
+struct Process {
+    child: Child,
+    /// Windows ends what is in the job when Sotto is gone, even if that was sudden.
+    #[cfg(windows)]
+    _job: Option<job::Job>,
+}
+
+#[cfg(windows)]
+mod job {
+    use std::{os::windows::io::AsRawHandle, process::Child};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+    };
+
+    pub struct Job(HANDLE);
+
+    // SAFETY: a job's handle may be used and closed by any thread
+    unsafe impl Send for Job {}
+
+    impl Job {
+        pub fn with(child: &Child) -> Option<Self> {
+            // SAFETY: plain calls with valid pointers; the handle is checked and owned by `Job`
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Self(handle);
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                );
+                (set != 0 && AssignProcessToJobObject(handle, child.as_raw_handle()) != 0)
+                    .then_some(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: our own handle
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
 
 impl Process {
     fn end(&mut self) {
         #[cfg(unix)]
         // SAFETY: a signal to our own child, which was not waited for yet
         unsafe {
-            libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM);
+            libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
         }
         #[cfg(not(unix))]
-        let _ = self.0.kill();
+        let _ = self.child.kill();
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
+        if matches!(self.child.try_wait(), Ok(None)) {
             self.end();
             for _ in 0..30 {
-                if !matches!(self.0.try_wait(), Ok(None)) {
+                if !matches!(self.child.try_wait(), Ok(None)) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -346,14 +409,18 @@ async fn live(
         .stderr(Stdio::null())
         .spawn();
     let mut process = match started {
-        Ok(child) => Process(child),
+        Ok(child) => Process {
+            #[cfg(windows)]
+            _job: job::Job::with(&child),
+            child,
+        },
         Err(e) => return Setup::Failed(format!("The player didn't start. {e}")),
     };
 
     let mut socket = None;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(Some(status)) = process.0.try_wait() {
+        if let Ok(Some(status)) = process.child.try_wait() {
             return ended(status.code());
         }
         let Some(port) = files.read("ws.port").filter(|p| !p.is_empty()) else {
@@ -380,7 +447,8 @@ async fn live(
     };
 
     // Not being signed in is normal at first, while it restores that
-    let mut patience = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+    let first = Duration::from_millis(if files.linked() { 6000 } else { 500 });
+    let mut patience = Some(tokio::time::Instant::now() + first);
     let mut linked = false;
     loop {
         let waited = async {
@@ -408,7 +476,7 @@ async fn live(
                         if linked {
                             let _ = said.send(Said::Setup(Setup::Ready));
                         } else {
-                            patience = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+                            patience = Some(tokio::time::Instant::now() + first);
                         }
                     }
                     let _ = said.send(Said::Json(v));
@@ -420,7 +488,7 @@ async fn live(
     }
     // Ended by itself, or is to end now
     for _ in 0..10 {
-        if let Ok(Some(status)) = process.0.try_wait() {
+        if let Ok(Some(status)) = process.child.try_wait() {
             return ended(status.code());
         }
         if commands.is_closed() {
