@@ -12,7 +12,9 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::soloist::{quiet, run};
+use crate::soloist::quiet;
+#[cfg(target_os = "macos")]
+use crate::soloist::run;
 
 const LATEST: &str = "https://api.github.com/repos/BrandonPacewic/sotto/releases/latest";
 const DOWNLOADS: &str = "https://github.com/BrandonPacewic/sotto/releases/download/";
