@@ -2,6 +2,9 @@
 
 mod api;
 mod app;
+#[cfg(feature = "demo")]
+mod demo;
+#[cfg_attr(feature = "demo", allow(dead_code))]
 mod engine;
 mod images;
 mod list;
@@ -39,7 +42,11 @@ fn main() {
     let emit: engine::Emit = Arc::new(|event| {
         let _ = slint::invoke_from_event_loop(move || app::with(move |a| a.event(event)));
     });
-    let (tx, engine) = engine::spawn(engine::Dirs { data, cache }, settings.clone(), emit);
+    #[cfg(feature = "demo")]
+    use demo::spawn;
+    #[cfg(not(feature = "demo"))]
+    use engine::spawn;
+    let (tx, engine) = spawn(engine::Dirs { data, cache }, settings.clone(), emit);
 
     #[cfg(windows)]
     let _tray = tray(tx.clone());

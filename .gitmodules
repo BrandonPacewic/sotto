@@ -1,0 +1,4 @@
+[submodule "softbuffer"]
+	path = softbuffer
+	url = https://github.com/BrandonPacewic/softbuffer.git
+	branch = feat/iosurface-buffers

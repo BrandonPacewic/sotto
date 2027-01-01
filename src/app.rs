@@ -288,7 +288,7 @@ impl App {
                 return;
             }
         };
-        window.set_start_width(self.settings.width);
+        window.set_start_width((self.settings.width / 2.0).round() * 2.0);
         window.set_start_height(self.settings.height);
         let ui = window.global::<Ui>();
         ui.set_mac(cfg!(target_os = "macos"));
@@ -1742,6 +1742,26 @@ impl App {
             ui.set_stage(self.stage);
             ui.set_sign_in_note(note.unwrap_or_default().as_str().into());
         }
+    }
+
+    /// Opens what the README shows, saves the pixels, and quits.
+    #[cfg(feature = "demo")]
+    pub fn pose(&mut self, file: PathBuf) {
+        self.act("open", "spotify:playlist:demo0", 0);
+        self.act("panel", "lyrics", 0);
+        let save = move |a: &mut App| {
+            if let Some(w) = &a.window {
+                match w.window().take_snapshot() {
+                    Ok(p) => {
+                        let size = [p.width().to_le_bytes(), p.height().to_le_bytes()].concat();
+                        let _ = std::fs::write(&file, [&size, p.as_bytes()].concat());
+                    }
+                    Err(e) => log::error!("no picture: {e}"),
+                }
+            }
+            let _ = slint::quit_event_loop();
+        };
+        Timer::single_shot(Duration::from_secs(3), move || with(save));
     }
 
     // ---- what the engine says ----

@@ -283,6 +283,8 @@ pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAt
         a.with_titlebar_transparent(true)
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
+            // Rows of an even number of points need no copy on their way to the screen
+            .with_resize_increments(winit::dpi::LogicalSize::new(2.0, 1.0))
     }
     #[cfg(windows)]
     {

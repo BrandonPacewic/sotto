@@ -69,7 +69,7 @@ pub fn decode(jpeg: &[u8], size: u16, radius: u16) -> Option<Pixels> {
 }
 
 /// Scales the middle of a picture by averaging the area under each pixel.
-fn square(rgb: &[u8], w: usize, h: usize, size: u16, radius: u16) -> Pixels {
+pub fn square(rgb: &[u8], w: usize, h: usize, size: u16, radius: u16) -> Pixels {
     let side = w.min(h);
     let (left, top) = ((w - side) / 2, (h - side) / 2);
     let n = size as usize;
