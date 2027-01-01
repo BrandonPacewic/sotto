@@ -1,99 +1,99 @@
-# Sotto
+<div align="center">
 
-A small native Spotify client for macOS and Windows, written in Rust. It is made to use as little
-memory and idle CPU as it can, and plays through [Soloist](https://developer.spotify.com/documentation/soloist),
-Spotify's own player without an interface.
+# sotto
 
-Sotto is not made or endorsed by Spotify. It needs Spotify Premium.
+<img src="assets/sotto.png" alt="Sotto playing a playlist, with the library on the left and lyrics in time with the song on the right">
 
-## What it does
+</div>
 
-- Home, browse, what's new, search, library, liked songs, playlists, albums, artists, podcasts
-- Playback with seek, shuffle, repeat, queue, volume, media keys and the system's "now playing"
+## About
+
+`sotto` is a small native Spotify client for macOS and Windows, written in Rust. It does most of what
+Spotify's own app does in a fraction of the memory, and next to nothing while it idles. Music plays
+through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without an
+interface. It needs Spotify Premium, and is not made or endorsed by Spotify.
+
+- Home, search, browse, library, playlists, albums, artists and podcasts
+- Queue, radio, lyrics in time with the song, media keys and friend activity
 - Spotify's DJ, with the button that changes the music
-- Lyrics in time with the song, friend activity, song and artist radio
-- Making, filling and deleting playlists; saving songs, albums, artists and shows
-- Spotify Connect: move playback to another device, and control what plays there
-- Keeps playing with its window closed, and then uses less still
+- Making, filling and deleting playlists, and saving songs, albums, artists and shows
+- Moving playback to your other devices, and controlling what plays there
+- Playing on with its window closed
 
-Not there: voice and text requests to the DJ, downloads for offline use, video, Jam, and
-rearranging playlists or folders.
+## Install
 
-## Installing
+Download the latest version from [Releases](https://github.com/BrandonPacewic/sotto/releases/latest).
 
-- **Windows:** run `SottoSetup.exe`. It asks nothing, needs no administrator, and opens Sotto.
-- **macOS:** open `Sotto.dmg` and drag Sotto to Applications.
+- **macOS:** open `Sotto.dmg` and drag Sotto to Applications. Needs Apple Silicon and macOS 13.
+- **Windows:** run `SottoSetup.exe`. It asks nothing and needs no administrator.
 
-Neither is signed with a paid certificate yet, so the first start brings a warning. On Windows
-choose *More info*, then *Run anyway*. On macOS open *System Settings > Privacy & Security* and
-choose *Open Anyway*.
+Neither is signed with a paid certificate, so the first start brings a warning. On macOS open *System
+Settings > Privacy & Security* and choose *Open Anyway*. On Windows choose *More info*, then *Run
+anyway*.
 
-## Setting it up
+## Setup
 
 Once for each computer, in about two minutes:
 
 1. **Sign in.** Sotto opens Spotify's page in the browser; approve it there. Sotto then downloads
    Soloist from Spotify by itself, and only runs it if Spotify signed it.
-2. **Copy your key.** *Get my key* opens Spotify's page for it. Create one and copy it: Sotto
-   takes it from the clipboard. It looks there only while this step is open. Every user needs a
-   key of their own, from an account with Premium, and only Soloist keeps it.
-3. **Pick Sotto in Spotify.** Play a song in the Spotify app, on this computer or a phone on the
-   same network, and pick Sotto from its list of devices. After this that app is not needed.
+2. **Copy your key.** *Get my key* opens Spotify's page for it. Create one and copy it: Sotto takes
+   it from the clipboard. It looks there only while this step is open. Every user needs a key of
+   their own, from an account with Premium, and only Soloist keeps it.
+3. **Pick Sotto in Spotify.** Play a song in the Spotify app, on this computer or a phone on the same
+   network, and pick Sotto from its list of devices. After this that app is not needed.
 
-Spotify has every Soloist build expire after 90 days. Sotto then downloads the next one.
+Every Soloist build expires after 90 days. Sotto then downloads the next one.
 
-## Building
+## Performance
 
-Rust comes with the version in `rust-toolchain.toml`.
+Memory on an M2 Pro with a Retina screen, where Spotify's app used about 1,100 MB at the same time:
 
-    packaging/macos/bundle.sh      # dist/Sotto.app
-    packaging/macos/dmg.sh         # dist/Sotto.dmg
-    packaging/windows/build.sh     # dist/SottoSetup.exe, from macOS
+| | Sotto | Soloist | Together |
+|---|---|---|---|
+| Window open | 45 MB | 36 MB | 81 MB |
+| Window closed, still playing | 33 MB | 36 MB | 69 MB |
 
-The Mac app is signed for the computer it was built on. To hand it to others, sign it with a
-Developer ID and have Apple notarize it. Soloist itself must not be passed on.
+On a Windows PC with a 1440p screen, the two together took 62 MB with the window open and 56 MB with
+it closed. Sotto itself uses well under 1% of one core while a song plays and none while it idles;
+Soloist uses 1 to 3%.
 
-Soloist runs on Apple Silicon with macOS 13 or later, and on 64-bit Intel and AMD Windows.
+What makes the difference:
 
-## How it is made
+- **No browser inside.** Spotify's app is a web page with a browser of its own around it. Sotto's
+  interface is compiled to native code with [Slint](https://slint.dev).
+- **No graphics context.** The interface is drawn on the CPU, and only where something changed. A
+  playing song repaints a few rows of pixels once a second, and a GPU driver never loads.
+- **Nothing runs on a timer.** The one exception is the seek bar, and only while a song plays in a
+  window that can be seen. Everything else waits for the user, or for Spotify to send something.
+- **Frames go to the screen without a copy.** On macOS two buffers are shared with the window server
+  and swapped. The one off screen is given back to the system until it is needed.
+- **Lists are as long as the screen.** A playlist of thousands of songs has as many rows as fit in the
+  window, which are filled anew as it scrolls. Songs load in pages when they come into view.
+- **Covers are kept at the size they are shown.** They are decoded once to exactly those pixels, and
+  only a few megabytes of them stay around.
+- **Closing the window frees it.** The interface, its covers and its buffers all go. Only the
+  connection and the player stay, and the window is built anew when it is opened again.
 
-| | |
-|---|---|
-| `src/engine.rs` | Talks to Spotify on a thread of its own: commands in, events out |
-| `src/soloist.rs` | Installs, starts, stops and talks to the player |
-| `src/api.rs` | Requests to Spotify's services |
-| `src/model.rs` | Turns the answers into what Sotto shows |
-| `src/app.rs` | Everything the user sees and does, on the main thread |
-| `src/list.rs` | Lists of any length on a fixed set of rows |
-| `src/images.rs` | Covers, decoded at exactly the size they are shown |
-| `ui/` | The interface, in Slint |
+## Build
 
-Where the savings come from:
+```bash
+git clone --recurse-submodules https://github.com/BrandonPacewic/sotto.git
+```
 
-- No web view and no GPU context. The interface is drawn on the CPU, and only where it changed.
-- Nothing runs on a timer unless a song plays in a window that can be seen; then once a second.
-- Closing the window frees the interface. Only the player and a connection stay.
-- Lists keep as many rows as fit on screen, and covers only for those.
+On macOS, `packaging/macos/dmg.sh` makes `dist/Sotto.dmg`. On Windows, `packaging/windows/build.sh`
+makes `dist/SottoSetup.exe`; it runs in Git Bash and needs [NSIS](https://nsis.sourceforge.io). It also
+runs on macOS, with `makensis`, `zig` and `cargo-zigbuild`.
 
-Spotify has no public interface for most of this. Sotto uses the one of Spotify's own apps, by way
-of [librespot](https://github.com/librespot-org/librespot). It may change without notice, and
-Spotify's terms may not allow it.
+To work on the looks without an account, `cargo run --features demo` starts Sotto with made-up music.
+`assets/render.sh` makes the picture above from it.
 
-`vendor/` has two libraries with small changes, marked "Sotto patch":
+Sotto reads Spotify's catalog the way Spotify's own apps do, by way of
+[librespot](https://github.com/librespot-org/librespot). This is not a public interface: it may change
+without notice, and Spotify's terms may not allow it.
 
-- `softbuffer`: on macOS, two surfaces that are swapped instead of a new image for every frame
-- `i-slint-backend-winit`: takes the row length of those surfaces
+## License
 
-## Where things are kept
+Copyright (c) Brandon Pacewic
 
-| | macOS | Windows |
-|---|---|---|
-| Sign-in, settings, player | `~/Library/Application Support/sotto` | `%LOCALAPPDATA%\Sotto` |
-| Covers and songs | `~/Library/Caches/sotto` | `%LOCALAPPDATA%\Sotto\cache` |
-
-The sign-in is a file only your user can read. Signing out removes it, and the player's.
-
-## Thanks
-
-Interface made with [Slint](https://slint.dev). Icons from Google's Material Icons (Apache 2.0).
-Session handling from librespot (MIT).
+SPDX-License-Identifier: MIT
