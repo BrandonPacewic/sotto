@@ -5,6 +5,9 @@ on:
       - mega
     tags:
       - "v*"
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
   pull_request:
 jobs:
   build:
