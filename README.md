@@ -50,7 +50,7 @@ Every Soloist build expires after 90 days. Sotto then downloads the next one.
 
 - **No browser inside.** The interface is native code, not a web page.
 - **No GPU context.** It is drawn on the CPU, and only where something changed.
-- **No timers.** Sotto sleeps until you or Spotify do something.
+- **No polling.** Sotto sleeps until something happens.
 - **No frame copies.** On macOS, frames are drawn straight into buffers shared with the screen.
 - **Only what is visible.** Lists keep a screenful of rows, and covers the size they are shown at.
 - **Closing the window frees it.** Music plays on with just the player and a connection.
