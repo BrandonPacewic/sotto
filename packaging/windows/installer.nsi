@@ -2,6 +2,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 ; build.sh passes VERSION
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sotto"
 
@@ -61,8 +62,15 @@ Section
 SectionEnd
 
 Function .onInstSuccess
-  IfSilent +2
+  ; Silent is for updates, which Sotto starts itself: with /RUN when it is to open again
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/RUN" $1
+    IfErrors done
+  ${EndIf}
   Exec '"$INSTDIR\Sotto.exe"'
+  done:
 FunctionEnd
 
 Section "Uninstall"

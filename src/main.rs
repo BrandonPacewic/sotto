@@ -13,6 +13,8 @@ mod model;
 mod platform;
 mod settings;
 mod soloist;
+#[cfg_attr(feature = "demo", allow(dead_code))]
+mod update;
 
 use std::sync::Arc;
 
@@ -46,11 +48,12 @@ fn main() {
     use demo::spawn;
     #[cfg(not(feature = "demo"))]
     use engine::spawn;
+    let updates = cache.clone();
     let (tx, engine) = spawn(engine::Dirs { data, cache }, settings.clone(), emit);
 
     #[cfg(windows)]
     let _tray = tray(tx.clone());
-    app::start(tx, engine, settings, settings_file);
+    app::start(tx, engine, settings, settings_file, updates);
     #[cfg(target_os = "macos")]
     platform::on_reopen_and_quit();
 

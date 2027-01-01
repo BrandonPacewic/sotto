@@ -1,6 +1,6 @@
 [package]
 name = "sotto"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 description = "A featherweight native Spotify Premium client"
 license = "MIT"
@@ -22,6 +22,7 @@ http-body-util = "0.1"
 protobuf = "3.7"
 zune-jpeg = "0.5"
 memmap2 = "0.9"
+sha2 = "0.10"
 arboard = { version = "3.7", default-features = false }
 iana-time-zone = "0.1"
 souvlaki = { version = "0.9.3", default-features = false }

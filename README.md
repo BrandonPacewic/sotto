@@ -32,6 +32,8 @@ Neither is signed with a paid certificate, so the first start brings a warning. 
 Settings > Privacy & Security* and choose *Open Anyway*. On Windows choose *More info*, then *Run
 anyway*.
 
+Sotto keeps itself up to date from there. It looks once a day at most, and only when you open it.
+
 ## Setup
 
 Once for each computer, in about two minutes:

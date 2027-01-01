@@ -5179,7 +5179,7 @@ dependencies = [
 
 [[package]]
 name = "sotto"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "bytes",
@@ -5200,6 +5200,7 @@ dependencies = [
  "protobuf",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "souvlaki",

@@ -17,6 +17,8 @@ pub struct Settings {
     pub device_id: String,
     pub width: f32,
     pub height: f32,
+    /// Fetch new versions of Sotto by itself.
+    pub updates: bool,
     /// Where the window was, in pixels of the screens.
     pub place: Option<(i32, i32)>,
 }
@@ -32,6 +34,7 @@ impl Default for Settings {
             device_id: String::new(),
             width: 1120.0,
             height: 740.0,
+            updates: true,
             place: None,
         }
     }

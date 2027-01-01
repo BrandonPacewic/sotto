@@ -99,6 +99,10 @@ export global App {
     in property <bool> background;
     in property <int> cache-mb;
     in property <string> version;
+    in property <bool> updates;
+    in property <bool> can-update;
+    in property <bool> update-ready;
+    in property <string> update-note;
 
     callback act(string, string, int);
     callback scrolled(string, length);
@@ -619,6 +623,30 @@ component SettingsView inherits Rectangle {
                     text: "Quit Sotto";
                     clicked => {
                         App.act("quit", "", 0);
+                    }
+                }
+            }
+            SettingRow {
+                name: "Update Sotto by itself";
+                about: App.update-note;
+                HorizontalLayout {
+                    spacing: 12px;
+                    if App.can-update: Button {
+                        primary: App.update-ready;
+                        text: App.update-ready ? "Restart to update" : "Look now";
+                        clicked => {
+                            App.act(App.update-ready ? "update" : "look-for-update", "", 0);
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            name: "Update Sotto by itself";
+                            on: App.updates;
+                            toggled(v) => {
+                                App.set("updates", v ? 1 : 0);
+                            }
+                        }
                     }
                 }
             }
@@ -1779,6 +1807,32 @@ export component MainWindow inherits Window {
                     }
                     escaped => {
                         keys.focus();
+                    }
+                }
+                if App.update-ready && App.place != "settings": Rectangle {
+                    x: parent.width - 58px - self.width;
+                    width: ready.preferred-width + 24px;
+                    height: 28px;
+                    visible: self.x > search.x + search.width + 8px;
+                    border-radius: 14px;
+                    background: update.has-hover ? #ffca63 : Theme.accent;
+                    accessible-role: button;
+                    accessible-label: "Restart to update Sotto";
+                    accessible-action-default => {
+                        App.act("update", "", 0);
+                    }
+                    ready := Label {
+                        text: "Restart to update";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.on-accent;
+                        horizontal-alignment: center;
+                    }
+                    update := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("update", "", 0);
+                        }
                     }
                 }
                 IconButton {

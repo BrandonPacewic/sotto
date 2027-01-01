@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     thread::JoinHandle,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -21,6 +21,7 @@ use crate::{
     platform,
     settings::Settings,
     soloist::Setup,
+    update::{self, Update},
 };
 
 /// Decoded pictures kept when nothing shows them.
@@ -93,6 +94,11 @@ pub struct App {
     tx: UnboundedSender<Cmd>,
     settings: Settings,
     settings_file: PathBuf,
+    cache: PathBuf,
+    update: Update,
+    /// Quitting to start again as the new version.
+    again: bool,
+    looked: Option<Instant>,
     media: Option<Media>,
 
     page: Option<Page>,
@@ -150,6 +156,7 @@ pub fn start(
     engine: JoinHandle<()>,
     settings: Settings,
     settings_file: PathBuf,
+    cache: PathBuf,
 ) {
     let app = App {
         engine: Some(engine),
@@ -158,6 +165,10 @@ pub fn start(
         media: None,
         settings,
         settings_file,
+        cache,
+        update: Update::default(),
+        again: false,
+        looked: None,
         page: None,
         place: Place::Home,
         failure: String::new(),
@@ -204,6 +215,12 @@ pub fn finish() {
         app.send(Cmd::Quit);
         if let Some(engine) = app.engine.take() {
             let _ = engine.join();
+        }
+        if let Update::Ready(ready) = &app.update
+            && (app.settings.updates || app.again)
+            && let Err(e) = update::install(ready, app.again)
+        {
+            log::warn!("update: {e}");
         }
     }
 }
@@ -351,6 +368,8 @@ impl App {
         self.show_stage(None);
         self.show_settings();
         self.show_player();
+        self.show_update();
+        self.look_for_update(false);
         self.show_library();
         self.show_panel();
         self.show_playback();
@@ -410,6 +429,9 @@ impl App {
         }
         self.visible = visible;
         self.progress();
+        if visible {
+            self.look_for_update(false);
+        }
     }
 
     fn resized(&mut self, w: f32, h: f32) {
@@ -1259,6 +1281,11 @@ impl App {
                 self.send(Cmd::Login);
                 self.show_stage(Some("Finish signing in in your browser.".into()));
             }
+            "look-for-update" => self.look_for_update(true),
+            "update" => {
+                self.again = true;
+                let _ = slint::quit_event_loop();
+            }
             "quit" => {
                 let _ = slint::quit_event_loop();
             }
@@ -1447,6 +1474,7 @@ impl App {
         let s = &mut self.settings;
         match name {
             "normalise" => s.normalise = v != 0,
+            "updates" => s.updates = v != 0,
             "background" => s.background = v != 0,
             "cache" => s.cache_mb = v.max(0) as u32,
             _ => {}
@@ -1461,8 +1489,47 @@ impl App {
             return;
         };
         ui.set_normalise(s.normalise);
+        ui.set_updates(s.updates);
         ui.set_background(s.background);
         ui.set_cache_mb(s.cache_mb as i32);
+    }
+
+    /// By itself once a day at most, and not at all when that is turned off.
+    fn look_for_update(&mut self, asked: bool) {
+        let due = self.looked.is_none_or(|t| t.elapsed() > update::EVERY);
+        let busy = matches!(self.update, Update::Looking | Update::Ready(_));
+        if busy || !update::possible() || !(asked || (self.settings.updates && due)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        self.update = Update::Looking;
+        self.show_update();
+        let cache = self.cache.clone();
+        std::thread::spawn(move || {
+            let found = update::look(&cache);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(move |a| {
+                    a.update = found;
+                    a.show_update();
+                    a.tidy_soon();
+                });
+            });
+        });
+    }
+
+    fn show_update(&self) {
+        let Some(ui) = self.ui() else { return };
+        let (ready, note) = match &self.update {
+            _ if !update::possible() => (false, "This copy of Sotto doesn't update itself.".into()),
+            Update::Unknown => (false, "New versions come from GitHub.".into()),
+            Update::Looking => (false, "Looking for a new version…".into()),
+            Update::Latest => (false, "This is the latest version.".into()),
+            Update::Ready(r) => (true, format!("Sotto {} is ready.", r.version)),
+            Update::Failed(why) => (false, why.clone()),
+        };
+        ui.set_can_update(update::possible());
+        ui.set_update_ready(ready);
+        ui.set_update_note(note.as_str().into());
     }
 
     fn show_player(&self) {
