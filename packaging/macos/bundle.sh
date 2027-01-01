@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 profile=${1:-release}
-if [ "$profile" = release ]; then cargo build --release --bin sotto; else cargo build --bin sotto; fi
+if [ "$profile" = release ]; then cargo build --locked --release --bin sotto; else cargo build --bin sotto; fi
 app=dist/Sotto.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
