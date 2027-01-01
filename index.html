@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sotto: a light Spotify client for Mac and Windows</title>
+<meta name="description" content="A native Spotify client for Mac and Windows, highly optimized for performance.">
+<meta name="theme-color" content="#0f1012">
+<meta property="og:title" content="Sotto">
+<meta property="og:description" content="A native Spotify client for Mac and Windows, highly optimized for performance.">
+<meta property="og:image" content="https://brandonpacewic.github.io/sotto/social.jpg">
+<meta property="og:url" content="https://brandonpacewic.github.io/sotto/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317181c'/%3E%3Cg fill='%23f2b84b'%3E%3Crect x='7' y='12' width='4' height='8' rx='2'/%3E%3Crect x='14' y='6' width='4' height='20' rx='2'/%3E%3Crect x='21' y='10' width='4' height='12' rx='2'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: dark;
+  --back: #0f1012; --text: #ececee; --dim: #a3a6ae; --line: #26282d; --accent: #f2b84b;
+  --score: "New York", ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--back); color: var(--text);
+  font: 400 1.0625rem/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 0 max(1.25rem, env(safe-area-inset-left));
+  -webkit-font-smoothing: antialiased;
+}
+main, footer { max-width: 66rem; margin-inline: auto; }
+a { color: inherit; text-underline-offset: .25em; text-decoration-color: #5b5e67; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+
+header { text-align: center; padding: clamp(3.5rem, 11vh, 7rem) 0 clamp(2.5rem, 7vh, 4.5rem); }
+h1 {
+  font: 400 clamp(2.9rem, 9.5vw, 6rem)/1.02 var(--score);
+  letter-spacing: -.025em; text-wrap: balance;
+}
+h1 em { color: var(--accent); white-space: nowrap; padding-right: .04em; }
+.lead { color: var(--dim); font-size: clamp(1.0625rem, 2.2vw, 1.25rem); max-width: 34rem; margin: 1.5rem auto 0; text-wrap: balance; }
+
+.get { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin-top: 2.25rem; }
+.button {
+  background: var(--accent); color: #17130a; text-decoration: none;
+  font-weight: 650; font-size: 1.125rem; line-height: 1.2;
+  padding: 1rem 1.9rem; border-radius: 99px;
+}
+.button:hover { background: #ffca63; }
+.button:focus-visible { border-radius: 99px; }
+.small { color: var(--dim); font-size: .9375rem; margin-top: 1.1rem; }
+.mac .win, .win-pc .mac-only, .mac .any, .win-pc .any { display: none; }
+html:not(.mac):not(.win-pc) .one { display: none; }
+
+.shot { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 2rem 5rem -1rem #000; }
+
+dl { margin: clamp(3.5rem, 9vh, 6rem) 0; border-top: 1px solid var(--line); }
+dl div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: .35rem 2rem; padding: 1.5rem 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+dt { font: 400 1.5rem/1.25 var(--score); letter-spacing: -.01em; }
+dd { color: var(--dim); max-width: 36rem; }
+
+footer { color: var(--dim); font-size: .9375rem; padding-bottom: 3.5rem; display: flex; flex-wrap: wrap; gap: .5rem 2rem; justify-content: space-between; }
+@media (max-width: 40rem) { dl div { grid-template-columns: minmax(0, 1fr); } .button { width: 100%; } }
+</style>
+<script>
+// Before the page shows, so that nothing jumps
+(() => {
+  const n = navigator, on = (n.userAgentData?.platform || n.platform || "") + " " + n.userAgent;
+  // An iPad says it is a Mac, but no Mac has a touch screen
+  const kind = /android|iphone|ipad|ipod/i.test(on) ? "" : /mac/i.test(on) && !(n.maxTouchPoints > 1) ? "mac" : /win/i.test(on) ? "win-pc" : "";
+  if (kind) document.documentElement.classList.add(kind);
+})();
+</script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Spotify, <em>sotto voce</em></h1>
+    <p class="lead">A native Spotify client for Mac and Windows, highly optimized for performance. All of your music, in a fraction of the memory.</p>
+    <p class="get">
+      <a class="button mac-only" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Download for Mac</a>
+      <a class="button win" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Download for Windows</a>
+    </p>
+    <p class="small">
+      <span class="one mac-only">Apple Silicon, macOS 13 or later. Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Windows</a>.</span>
+      <span class="one win">64-bit Windows. Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Mac</a>.</span>
+      <span class="any">For Macs with Apple Silicon and 64-bit Windows.</span>
+      Free and <a href="https://github.com/BrandonPacewic/sotto">open source on GitHub</a>.
+    </p>
+  </header>
+
+  <img class="shot" src="sotto.webp" width="2000" height="1259" alt="Sotto playing a playlist, with the library on the left and the song’s lyrics on the right">
+
+  <dl>
+    <div><dt>Light by design</dt><dd>Native code instead of a web page. No browser inside, no graphics card at work, and nothing running while it waits.</dd></div>
+    <div><dt>Everything you play</dt><dd>Your library, search, playlists and podcasts, with the queue, radio, synced lyrics and Spotify’s DJ.</dd></div>
+    <div><dt>Close it, keep listening</dt><dd>The window goes and takes its memory with it. The music stays.</dd></div>
+    <div><dt>Two minutes to set up</dt><dd>Sound comes from Soloist, Spotify’s own player. Sotto gets it and walks you through linking it to your Premium account, once.</dd></div>
+    <div><dt>The first time you open it</dt><dd>Your computer will warn you, because Sotto isn’t signed with a paid certificate.
+      <span class="mac-only">On a Mac, go to System Settings, Privacy &amp; Security, and choose Open Anyway.</span>
+      <span class="win">On Windows, choose More info, then Run anyway.</span></dd></div>
+  </dl>
+</main>
+<footer>
+  <span>Not made or endorsed by Spotify.</span>
+  <a href="https://github.com/BrandonPacewic/sotto">GitHub</a>
+</footer>
+</body>
+</html>
