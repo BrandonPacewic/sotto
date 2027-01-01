@@ -47,18 +47,15 @@ h1 em { color: var(--accent); white-space: nowrap; padding-right: .04em; }
 .button:hover { background: #ffca63; }
 .button:focus-visible { border-radius: 99px; }
 .small { color: var(--dim); font-size: .9375rem; margin-top: 1.1rem; }
-.mac .win, .win-pc .mac-only, .mac .any, .win-pc .any { display: none; }
+.mac .win, .win-pc .mac-only { display: none; }
 html:not(.mac):not(.win-pc) .one { display: none; }
 
 .shot { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 2rem 5rem -1rem #000; }
 
-dl { margin: clamp(3.5rem, 9vh, 6rem) 0; border-top: 1px solid var(--line); }
-dl div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: .35rem 2rem; padding: 1.5rem 0; border-bottom: 1px solid var(--line); align-items: baseline; }
-dt { font: 400 1.5rem/1.25 var(--score); letter-spacing: -.01em; }
-dd { color: var(--dim); max-width: 36rem; }
-
-footer { color: var(--dim); font-size: .9375rem; padding-bottom: 3.5rem; display: flex; flex-wrap: wrap; gap: .5rem 2rem; justify-content: space-between; }
-@media (max-width: 40rem) { dl div { grid-template-columns: minmax(0, 1fr); } .button { width: 100%; } }
+footer { color: var(--dim); font-size: .875rem; text-align: center; padding: 2.5rem 0; }
+.github { position: absolute; top: 1.25rem; right: 1.25rem; padding: .5rem; color: var(--dim); line-height: 0; }
+.github:hover { color: var(--text); }
+@media (max-width: 40rem) { .button { width: 100%; } }
 </style>
 <script>
 // Before the page shows, so that nothing jumps
@@ -71,37 +68,23 @@ footer { color: var(--dim); font-size: .9375rem; padding-bottom: 3.5rem; display
 </script>
 </head>
 <body>
+<a class="github" href="https://github.com/BrandonPacewic/sotto" aria-label="Sotto on GitHub"><svg width="26" height="26" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
 <main>
   <header>
     <h1>Spotify, <em>sotto voce</em></h1>
-    <p class="lead">A native Spotify client for Mac and Windows, highly optimized for performance. All of your music, in a fraction of the memory.</p>
+    <p class="lead">A native client, highly optimized for performance.</p>
     <p class="get">
       <a class="button mac-only" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Download for Mac</a>
       <a class="button win" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Download for Windows</a>
     </p>
     <p class="small">
-      <span class="one mac-only">Apple Silicon, macOS 13 or later. Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Windows</a>.</span>
-      <span class="one win">64-bit Windows. Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Mac</a>.</span>
-      <span class="any">For Macs with Apple Silicon and 64-bit Windows.</span>
-      Free and <a href="https://github.com/BrandonPacewic/sotto">open source on GitHub</a>.
+      <span class="one mac-only">Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Windows</a></span>
+      <span class="one win">Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Mac</a></span>
     </p>
   </header>
 
   <img class="shot" src="sotto.webp" width="2000" height="1259" alt="Sotto playing a playlist, with the library on the left and the song’s lyrics on the right">
-
-  <dl>
-    <div><dt>Light by design</dt><dd>Native code instead of a web page. No browser inside, no graphics card at work, and nothing running while it waits.</dd></div>
-    <div><dt>Everything you play</dt><dd>Your library, search, playlists and podcasts, with the queue, radio, synced lyrics and Spotify’s DJ.</dd></div>
-    <div><dt>Close it, keep listening</dt><dd>The window goes and takes its memory with it. The music stays.</dd></div>
-    <div><dt>Two minutes to set up</dt><dd>Sound comes from Soloist, Spotify’s own player. Sotto gets it and walks you through linking it to your Premium account, once.</dd></div>
-    <div><dt>The first time you open it</dt><dd>Your computer will warn you, because Sotto isn’t signed with a paid certificate.
-      <span class="mac-only">On a Mac, go to System Settings, Privacy &amp; Security, and choose Open Anyway.</span>
-      <span class="win">On Windows, choose More info, then Run anyway.</span></dd></div>
-  </dl>
 </main>
-<footer>
-  <span>Not made or endorsed by Spotify.</span>
-  <a href="https://github.com/BrandonPacewic/sotto">GitHub</a>
-</footer>
+<footer>Not made or endorsed by Spotify.</footer>
 </body>
 </html>
