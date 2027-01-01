@@ -1,0 +1,54 @@
+[package]
+name = "sotto"
+version = "0.1.0"
+edition = "2024"
+description = "A featherweight native Spotify Premium client"
+license = "MIT"
+
+[dependencies]
+librespot-core = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["native-tls"] }
+librespot-protocol = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false }
+librespot-oauth = { git = "https://github.com/librespot-org/librespot", rev = "15e02e86c72d96dd39d548e3749f00abe39ffdde", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+serde_json = "1"
+http = "1"
+bytes = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false }
+http-body-util = "0.1"
+protobuf = "3.7"
+zune-jpeg = "0.5"
+memmap2 = "0.9"
+iana-time-zone = "0.1"
+souvlaki = { version = "0.9.3", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
+
+[build-dependencies]
+slint-build = { version = "=1.19.1", default-features = false, features = ["compat-1-18"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSGeometry", "NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["system-tray"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_SystemServices"] }
+
+[patch.crates-io]
+softbuffer = { path = "vendor/softbuffer" }
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

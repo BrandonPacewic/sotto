@@ -1,0 +1,1815 @@
+import { Icons } from "icons.slint";
+import { Theme, CardData, RowData, MenuEntry, Label, Icon, IconButton, Button, Chip, Cover, Slider, Toggle, Field, Slots } from "parts.slint";
+
+export struct HeroData {
+    uri: string,
+    kind: string,
+    title: string,
+    sub: string,
+    about: string,
+    img: image,
+    has-img: bool,
+    round: bool,
+    glyph: int,
+    tint: color,
+    saved: bool,
+    owned: bool,
+    playing: bool,
+}
+
+export struct DeviceData {
+    id: string,
+    name: string,
+    kind: string,
+    active: bool,
+    this: bool,
+}
+
+export struct FriendData {
+    name: string,
+    track: string,
+    uri: string,
+    time: string,
+}
+
+export global App {
+    // page
+    in property <[RowData]> rows;
+    in property <length> total;
+    in property <HeroData> hero;
+    in property <string> title;
+    in property <string> place;
+    in property <bool> busy;
+    in property <string> failure;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    // library
+    in property <[RowData]> library;
+    in property <length> library-total;
+    in property <int> filter;
+    // player
+    in property <string> track;
+    in property <string> track-uri;
+    in property <string> by;
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <bool> saved;
+    in property <bool> playing;
+    in property <bool> loading;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <float> volume;
+    in property <float> progress;
+    in property <int> length-ms;
+    in property <string> elapsed;
+    in property <string> length;
+    in property <string> remote;
+    in property <bool> dj; // the DJ plays: it has no order to shuffle or repeat
+    in property <bool> talking;
+    in property <bool> can-jump;
+    in property <string> sound; // what the stream is like
+    // the program that plays: 0 missing, 1 downloading, 2 no key, 3 starting, 4 not linked, 5 ready, 6 failed
+    in property <int> player;
+    in property <string> player-note;
+    in-out property <bool> setting-up;
+    // side panel: "", queue, lyrics, friends, devices
+    in property <string> panel;
+    in property <[RowData]> queue;
+    in property <length> queue-total;
+    in property <[string]> lyrics;
+    in property <int> line: -1;
+    in property <bool> synced;
+    in property <string> lyrics-note;
+    in property <[DeviceData]> devices;
+    in property <[FriendData]> friends;
+    in property <string> friends-note;
+    // around it all
+    in property <int> stage; // 0 starting, 1 signed out, 2 connecting, 3 signed in, 4 offline
+    in property <string> sign-in-note;
+    in property <string> toast;
+    in property <[MenuEntry]> menu;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in-out property <bool> naming;
+    in property <bool> mac;
+    // settings
+    in property <bool> normalise;
+    in property <bool> background;
+    in property <int> cache-mb;
+    in property <string> version;
+
+    callback act(string, string, int);
+    callback scrolled(string, length);
+    callback resized(length, length);
+    callback set-volume(float);
+    callback seek(float);
+    callback open-menu(string, int, length, length);
+    callback pick(string);
+    callback set(string, int);
+    pure callback clock(float) -> string;
+}
+
+component TrackRow inherits Rectangle {
+    in property <RowData> r;
+    in property <string> list: "page";
+    in property <bool> wide: self.width > 620px;
+    background: touch.has-hover || heart.has-hover || more.has-hover ? Theme.raised : transparent;
+    border-radius: 6px;
+    accessible-role: list-item;
+    accessible-label: r.title + ", " + r.sub;
+    accessible-action-default => {
+        App.act("play-row", root.list, r.index);
+    }
+    property <bool> hot: touch.has-hover || heart.has-hover || more.has-hover;
+    touch := TouchArea {
+        double-clicked => {
+            App.act("play-row", root.list, r.index);
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                App.open-menu(root.list, r.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        if root.list == "page": Rectangle {
+            width: 28px;
+            if !root.hot && !(r.active && App.playing): Label {
+                width: 100%;
+                text: r.num;
+                color: r.active ? Theme.accent : Theme.dim;
+                horizontal-alignment: center;
+            }
+            if root.hot || (r.active && App.playing): Icon {
+                commands: r.active && App.playing ? (play.has-hover ? Icons.pause : Icons.volume) : Icons.play;
+                size: 18px;
+                tint: r.active ? Theme.accent : Theme.text;
+            }
+            play := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    App.act(r.active ? "toggle" : "play-row", root.list, r.index);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Cover {
+                width: 40px;
+                height: 40px;
+                img: r.img;
+                has-img: r.has-img;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 5;
+            min-width: 0;
+            preferred-width: 0;
+            Label {
+                text: r.title;
+                color: r.active ? Theme.accent : r.playable ? Theme.text : Theme.faint;
+                font-size: 14px;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                if r.explicit: Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    y: 1px;
+                    border-radius: 2px;
+                    background: Theme.faint;
+                    Label {
+                        text: "E";
+                        font-size: 9px;
+                        font-weight: 700;
+                        color: Theme.back;
+                        horizontal-alignment: center;
+                    }
+                }
+                by := Label {
+                    text: r.sub;
+                    font-size: 12px;
+                    color: by-touch.has-hover ? Theme.text : Theme.dim;
+                    horizontal-stretch: 1;
+                    by-touch := TouchArea {
+                        width: min(parent.width, parent.preferred-width);
+                        x: 0;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("open-artist", root.list, r.index);
+                        }
+                    }
+                }
+            }
+        }
+        if root.wide && (r.album != "" || r.note != ""): Rectangle {
+            horizontal-stretch: 3;
+            min-width: 0;
+            preferred-width: 0;
+            Label {
+                x: 0;
+                width: 100%;
+                text: r.note != "" ? r.note : r.album;
+                color: r.note == "" && album-touch.has-hover ? Theme.text : Theme.dim;
+                horizontal-alignment: r.note != "" ? right : left;
+            }
+            album-touch := TouchArea {
+                enabled: r.note == "";
+                mouse-cursor: pointer;
+                clicked => {
+                    App.act("open-album", root.list, r.index);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                // A narrow list keeps its room for the titles
+                width: root.list == "page" ? 28px : 0px;
+                height: 32px;
+                if root.list == "page" && (r.saved || root.hot): Icon {
+                    commands: r.saved ? Icons.heart : Icons.heart-off;
+                    size: 16px;
+                    tint: r.saved ? Theme.accent : heart.has-hover ? Theme.text : Theme.dim;
+                }
+                heart := TouchArea {
+                    accessible-role: button;
+                    accessible-label: (r.saved ? "Remove from library: " : "Save: ") + r.title;
+                    accessible-action-default => {
+                        App.act("save-row", root.list, r.index);
+                    }
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("save-row", root.list, r.index);
+                    }
+                }
+            }
+        }
+        Label {
+            width: 44px;
+            text: r.time;
+            color: Theme.dim;
+            horizontal-alignment: right;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 32px;
+                if root.hot: Icon {
+                    commands: Icons.more;
+                    size: 18px;
+                    tint: more.has-hover ? Theme.text : Theme.dim;
+                }
+                more := TouchArea {
+                    accessible-role: button;
+                    accessible-label: "More: " + r.title;
+                    accessible-action-default => {
+                        App.open-menu(root.list, r.index, self.absolute-position.x, self.absolute-position.y + 28px);
+                    }
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.open-menu(root.list, r.index, self.absolute-position.x, self.absolute-position.y + 28px);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component EpisodeRow inherits Rectangle {
+    in property <RowData> r;
+    background: touch.has-hover ? Theme.raised : transparent;
+    border-radius: 6px;
+    accessible-role: list-item;
+    accessible-label: r.title;
+    accessible-action-default => {
+        App.act("play-row", "page", r.index);
+    }
+    touch := TouchArea {
+        double-clicked => {
+            App.act("play-row", "page", r.index);
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                App.open-menu("page", r.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 14px;
+        Cover {
+            width: 64px;
+            height: 64px;
+            img: r.img;
+            has-img: r.has-img;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    App.act(r.active ? "toggle" : "play-row", "page", r.index);
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 3px;
+            alignment: center;
+            min-width: 0;
+            Label {
+                text: r.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: r.active ? Theme.accent : Theme.text;
+            }
+            Label {
+                text: r.note;
+                font-size: 12px;
+                color: Theme.dim;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Label {
+                    text: r.progress >= 1 ? "Played" : r.progress > 0 ? r.time + " left" : r.time;
+                    font-size: 12px;
+                    color: Theme.faint;
+                }
+                if r.progress > 0 && r.progress < 1: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 120px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: #3a3d44;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * r.progress;
+                            background: Theme.accent;
+                            border-radius: 1.5px;
+                        }
+                    }
+                }
+                Rectangle {}
+            }
+        }
+    }
+}
+
+component CardView inherits Rectangle {
+    in property <CardData> c;
+    width: 156px;
+    height: 208px;
+    border-radius: 8px;
+    background: touch.has-hover || play.has-hover ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: c.title;
+    accessible-action-default => {
+        App.act("open", c.uri, 0);
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            App.act("open", c.uri, 0);
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                App.open-menu(c.uri, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    Cover {
+        x: 8px;
+        y: 8px;
+        width: 140px;
+        height: 140px;
+        radius: 6px;
+        img: c.img;
+        has-img: c.has-img;
+        round: c.round;
+        glyph: c.glyph;
+        tint: c.tint;
+    }
+    if (touch.has-hover || play.has-hover) && c.glyph != 3: Rectangle {
+        x: 104px;
+        y: 104px;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: Theme.accent;
+        Icon {
+            commands: Icons.play;
+            size: 22px;
+            tint: Theme.on-accent;
+        }
+    }
+    play := TouchArea {
+        x: 104px;
+        y: 104px;
+        width: 36px;
+        height: 36px;
+        enabled: c.glyph != 3;
+        mouse-cursor: pointer;
+        clicked => {
+            App.act("play", c.uri, 0);
+        }
+    }
+    Label {
+        x: 8px;
+        y: 154px;
+        width: 140px;
+        height: 18px;
+        text: c.title;
+        font-weight: 600;
+    }
+    Label {
+        x: 8px;
+        y: 173px;
+        width: 140px;
+        height: 32px;
+        text: c.sub;
+        font-size: 12px;
+        color: Theme.dim;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+}
+
+component HeroView inherits Rectangle {
+    property <HeroData> h: App.hero;
+    background: @linear-gradient(180deg, h.tint.mix(Theme.back, 0.55) 0%, Theme.back 100%);
+    Cover {
+        x: 24px;
+        y: 24px;
+        width: 168px;
+        height: 168px;
+        radius: 8px;
+        img: h.img;
+        has-img: h.has-img;
+        round: h.round;
+        glyph: h.glyph;
+    }
+    VerticalLayout {
+        x: 216px;
+        y: 24px;
+        width: root.width - 240px;
+        height: 168px;
+        alignment: end;
+        spacing: 5px;
+        Label {
+            text: h.kind;
+            font-size: 12px;
+            color: Theme.dim;
+        }
+        Label {
+            text: h.title;
+            font-size: h.title.character-count > 34 ? 24px : 34px;
+            font-weight: 800;
+        }
+        if h.about != "": Label {
+            text: h.about;
+            color: Theme.dim;
+        }
+        Label {
+            text: h.sub;
+            color: Theme.dim;
+        }
+        Rectangle {
+            height: 6px;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Button {
+                primary: true;
+                text: h.playing && App.playing ? "Pause" : "Play";
+                clicked => {
+                    App.act(h.playing ? "toggle" : "play", h.uri, 0);
+                }
+            }
+            if h.kind != "Podcast": Button {
+                text: "Shuffle";
+                clicked => {
+                    App.act("shuffle-play", h.uri, 0);
+                }
+            }
+            if !h.owned: Button {
+                text: h.kind == "Artist" || h.kind == "Podcast" ? (h.saved ? "Following" : "Follow") : (h.saved ? "Saved" : "Save");
+                clicked => {
+                    App.act("save-page", h.uri, 0);
+                }
+            }
+            IconButton {
+                icon: Icons.more;
+                name: "More";
+                clicked => {
+                    App.open-menu(h.uri, -1, self.absolute-position.x, self.absolute-position.y + 34px);
+                }
+            }
+        }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> about;
+    spacing: 24px;
+    height: 58px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        min-width: 0;
+        Label {
+            text: root.name;
+            font-size: 14px;
+        }
+        Label {
+            text: root.about;
+            font-size: 12px;
+            color: Theme.dim;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+component SettingsView inherits Rectangle {
+    Flickable {
+        content-width: self.width;
+        content-height: all.preferred-height;
+        all := VerticalLayout {
+            x: 24px;
+            width: min(root.width - 48px, 640px);
+            padding-top: 12px;
+            padding-bottom: 32px;
+            Label {
+                text: "Settings";
+                font-size: 26px;
+                font-weight: 800;
+                height: 52px;
+            }
+            SettingRow {
+                name: "Player";
+                about: App.player == 5 ? (App.sound != "" ? "Ready. Sound quality now: " + App.sound + "." : "Ready.") : App.player == 1 ? "Downloading…" : App.player == 3 ? "Starting…" : "Spotify's Soloist plays the music. It needs setting up.";
+                if App.player != 5: Button {
+                    text: "Set up";
+                    clicked => {
+                        App.setting-up = true;
+                    }
+                }
+            }
+            SettingRow {
+                name: "Normalise volume";
+                about: "Plays all songs about equally loud.";
+                Toggle {
+                    name: "Normalise volume";
+                    on: App.normalise;
+                    toggled(v) => {
+                        App.set("normalise", v ? 1 : 0);
+                    }
+                }
+            }
+            SettingRow {
+                name: "Keep playing when the window is closed";
+                about: App.mac ? "Click Sotto in the Dock to open it again." : "Click Sotto in the notification area to open it again.";
+                Toggle {
+                    name: "Keep playing when the window is closed";
+                    on: App.background;
+                    toggled(v) => {
+                        App.set("background", v ? 1 : 0);
+                    }
+                }
+            }
+            SettingRow {
+                name: "Songs kept on disk";
+                about: "At most this much. Songs you play again need no download.";
+                HorizontalLayout {
+                    spacing: 6px;
+                    for mb[i] in [250, 500, 1000, 4000]: Chip {
+                        text: mb >= 1000 ? mb / 1000 + " GB" : mb + " MB";
+                        on: App.cache-mb == mb;
+                        clicked => {
+                            App.set("cache", mb);
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                name: "Account";
+                about: "Signing out removes the saved sign-in from this computer.";
+                Button {
+                    text: "Sign out";
+                    clicked => {
+                        App.act("logout", "", 0);
+                    }
+                }
+            }
+            SettingRow {
+                name: "Sotto " + App.version;
+                about: "Not made or endorsed by Spotify. Interface made with Slint.";
+            }
+        }
+    }
+}
+
+component PageView inherits Rectangle {
+    public function to(y: length) {
+        slots.to(y);
+    }
+    changed width => {
+        App.resized(self.width, self.height);
+    }
+    changed height => {
+        App.resized(self.width, self.height);
+    }
+    init => {
+        App.resized(self.width, self.height);
+    }
+    slots := Slots {
+        total: App.total;
+        scrolled(y) => {
+            App.scrolled("page", y);
+        }
+        for r[i] in App.rows: Rectangle {
+            y: r.y;
+            height: r.h;
+            width: root.width;
+            visible: r.kind != 0;
+            if r.kind == 1: HeroView {}
+            if r.kind == 2: Rectangle {
+                Label {
+                    x: 24px;
+                    y: r.index == 0 ? 6px : 16px;
+                    width: root.width - 140px;
+                    height: 32px;
+                    text: r.title;
+                    font-size: r.index == 0 ? 26px : 18px;
+                    font-weight: r.index == 0 ? 800 : 700;
+                }
+                if r.more: Label {
+                    x: root.width - self.width - 28px;
+                    y: 16px;
+                    height: 32px;
+                    text: "Show all";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: all.has-hover ? Theme.text : Theme.dim;
+                    all := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("open", r.uri, 0);
+                        }
+                    }
+                }
+            }
+            if r.kind == 3: Rectangle {
+                for c[n] in r.cards: CardView {
+                    // r.progress: the space from one card to the next
+                    x: 16px + n * r.progress * 1px;
+                    y: 0;
+                    c: c;
+                }
+            }
+            if r.kind == 4: TrackRow {
+                x: 16px;
+                width: root.width - 32px;
+                r: r;
+            }
+            if r.kind == 5: EpisodeRow {
+                x: 16px;
+                width: root.width - 32px;
+                r: r;
+            }
+        }
+    }
+    if App.busy: Label {
+        text: "Loading…";
+        color: Theme.dim;
+        horizontal-alignment: center;
+        width: 100%;
+    }
+    if App.failure != "": VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        Label {
+            text: App.failure;
+            color: Theme.dim;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button {
+                text: "Try again";
+                clicked => {
+                    App.act("reload", "", 0);
+                }
+            }
+        }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 36px;
+    border-radius: 6px;
+    background: root.on ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Icon {
+        x: 10px;
+        commands: root.icon;
+        tint: root.on || touch.has-hover ? Theme.text : Theme.dim;
+    }
+    Label {
+        x: 42px;
+        height: 100%;
+        width: parent.width - 50px;
+        text: root.text;
+        font-weight: 600;
+        color: root.on || touch.has-hover ? Theme.text : Theme.dim;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    background: Theme.panel;
+    VerticalLayout {
+        padding: 8px;
+        padding-top: App.mac ? 34px : 10px;
+        padding-bottom: 0;
+        NavItem {
+            icon: Icons.home;
+            text: "Home";
+            on: App.place == "home";
+            clicked => {
+                App.act("go", "home", 0);
+            }
+        }
+        NavItem {
+            icon: Icons.grid;
+            text: "Browse";
+            on: App.place == "browse";
+            clicked => {
+                App.act("go", "browse", 0);
+            }
+        }
+        NavItem {
+            icon: Icons.bell;
+            text: "What's new";
+            on: App.place == "new";
+            clicked => {
+                App.act("go", "new", 0);
+            }
+        }
+        Rectangle {
+            height: 44px;
+            Label {
+                x: 10px;
+                y: 10px;
+                height: 32px;
+                text: "Your Library";
+                font-size: 12px;
+                font-weight: 700;
+                color: Theme.faint;
+            }
+            IconButton {
+                x: parent.width - 36px;
+                y: 10px;
+                icon: Icons.add;
+                name: "Create playlist";
+                clicked => {
+                    App.act("name-playlist", "", 0);
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 2px;
+            spacing: 4px;
+            alignment: start;
+            for f[i] in ["Playlists", "Albums", "Artists", "Shows"]: Chip {
+                text: f;
+                on: App.filter == i + 1;
+                clicked => {
+                    App.act("filter", "", App.filter == i + 1 ? 0 : i + 1);
+                }
+            }
+        }
+        Rectangle {
+            height: 8px;
+        }
+        list := Slots {
+            vertical-stretch: 1;
+            total: App.library-total;
+            scrolled(y) => {
+                App.scrolled("library", y);
+            }
+            changed view-height => {
+                App.scrolled("library", -self.offset);
+            }
+            for r in App.library: Rectangle {
+                y: r.y;
+                height: r.h;
+                width: list.width;
+                visible: r.kind != 0;
+                border-radius: 6px;
+                background: item.has-hover ? Theme.raised : transparent;
+                accessible-role: list-item;
+                accessible-label: r.title;
+                accessible-action-default => {
+                    App.act("open", r.uri, 0);
+                }
+                item := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("open", r.uri, 0);
+                    }
+                    double-clicked => {
+                        App.act("play", r.uri, 0);
+                    }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            App.open-menu(r.uri, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+                Cover {
+                    x: 8px;
+                    width: 40px;
+                    height: 40px;
+                    img: r.img;
+                    has-img: r.has-img;
+                    round: r.round;
+                    glyph: r.glyph;
+                }
+                Label {
+                    x: 58px;
+                    y: 8px;
+                    width: parent.width - 72px;
+                    height: 18px;
+                    text: r.title;
+                    color: r.active ? Theme.accent : Theme.text;
+                }
+                Label {
+                    x: 58px;
+                    y: 27px;
+                    width: parent.width - 72px;
+                    height: 16px;
+                    text: r.sub;
+                    font-size: 12px;
+                    color: Theme.dim;
+                }
+            }
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Theme.panel;
+    Label {
+        x: 16px;
+        y: App.mac ? 34px : 12px;
+        height: 32px;
+        text: App.panel == "queue" ? "Up next" : App.panel == "lyrics" ? "Lyrics" : App.panel == "friends" ? "Friend activity" : "Play on";
+        font-size: 15px;
+        font-weight: 700;
+    }
+    IconButton {
+        x: parent.width - 42px;
+        y: App.mac ? 34px : 12px;
+        icon: Icons.close;
+        name: "Close panel";
+        size: 18px;
+        clicked => {
+            App.act("panel", App.panel, 0);
+        }
+    }
+    body := Rectangle {
+        y: App.mac ? 76px : 54px;
+        height: root.height - self.y;
+        clip: true;
+        if App.panel == "queue": queue := Slots {
+            total: App.queue-total;
+            scrolled(y) => {
+                App.scrolled("queue", y);
+            }
+            changed view-height => {
+                App.scrolled("queue", -self.offset);
+            }
+            init => {
+                App.scrolled("queue", 0px);
+            }
+            for r in App.queue: Rectangle {
+                y: r.y;
+                height: r.h;
+                width: body.width;
+                visible: r.kind != 0;
+                TrackRow {
+                    x: 8px;
+                    width: parent.width - 20px;
+                    r: r;
+                    list: "queue";
+                }
+            }
+        }
+        if App.panel == "queue" && App.queue-total == 0px: Label {
+            text: "Nothing is queued.";
+            color: Theme.dim;
+        }
+        if App.panel == "lyrics" && App.lyrics.length > 0: words := Flickable {
+            content-height: lines.preferred-height;
+            content-width: self.width;
+            lines := VerticalLayout {
+                padding: 16px;
+                padding-top: 4px;
+                padding-bottom: words.height / 2;
+                spacing: 12px;
+                width: words.width;
+                for l[i] in App.lyrics: line := Text {
+                    text: l;
+                    wrap: word-wrap;
+                    font-size: 17px;
+                    font-weight: 700;
+                    property <bool> now: App.synced && i == App.line;
+                    color: !App.synced || self.now ? Theme.text : i < App.line ? Theme.faint : Theme.dim;
+                    function follow() {
+                        words.content-y = clamp(words.height / 2.6 - self.y, min(0px, words.height - words.content-height), 0px);
+                    }
+                    changed now => {
+                        if (self.now) {
+                            self.follow();
+                        }
+                    }
+                    init => {
+                        if (self.now) {
+                            self.follow();
+                        }
+                    }
+                    if App.synced: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("line", "", i);
+                        }
+                    }
+                }
+            }
+        }
+        if App.panel == "lyrics" && App.lyrics-note != "" && App.lyrics.length > 0: Rectangle {
+            y: parent.height - 30px;
+            height: 30px;
+            background: Theme.panel;
+        }
+        if App.panel == "lyrics" && App.lyrics-note != "": Label {
+            y: App.lyrics.length > 0 ? parent.height - 28px : parent.height / 2 - 14px;
+            width: 100%;
+            height: 28px;
+            text: App.lyrics-note;
+            font-size: 12px;
+            color: Theme.dim;
+            horizontal-alignment: center;
+        }
+        if App.panel == "devices": VerticalLayout {
+            padding: 8px;
+            alignment: start;
+            spacing: 2px;
+            for d in App.devices: Rectangle {
+                height: 48px;
+                border-radius: 6px;
+                background: pick.has-hover ? Theme.raised : transparent;
+                accessible-role: button;
+                accessible-label: d.name;
+                accessible-action-default => {
+                    App.act("transfer", d.id, 0);
+                }
+                Icon {
+                    x: 10px;
+                    commands: d.active ? Icons.volume : Icons.speaker;
+                    tint: d.active ? Theme.accent : Theme.dim;
+                }
+                Label {
+                    x: 44px;
+                    y: 7px;
+                    height: 18px;
+                    width: parent.width - 56px;
+                    text: d.name;
+                    color: d.active ? Theme.accent : Theme.text;
+                }
+                Label {
+                    x: 44px;
+                    y: 25px;
+                    height: 16px;
+                    width: parent.width - 56px;
+                    text: d.this ? "This computer" : d.active ? "Playing" : d.kind;
+                    font-size: 12px;
+                    color: Theme.dim;
+                }
+                pick := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("transfer", d.id, 0);
+                    }
+                }
+            }
+        }
+        if App.panel == "friends": VerticalLayout {
+            padding: 16px;
+            padding-top: 0;
+            alignment: start;
+            spacing: 12px;
+            if App.friends-note != "": Text {
+                text: App.friends-note;
+                font-size: 13px;
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            for f in App.friends: VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    Label {
+                        text: f.name;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                    }
+                    Label {
+                        text: f.time;
+                        font-size: 12px;
+                        color: Theme.faint;
+                    }
+                }
+                Label {
+                    text: f.track;
+                    font-size: 12px;
+                    color: listen.has-hover ? Theme.text : Theme.dim;
+                    listen := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("play-track", f.uri, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PlayerBar inherits Rectangle {
+    background: Theme.panel;
+    property <length> side: max(180px, (root.width - 520px) / 2);
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
+    if App.track != "": Rectangle {
+        x: 12px;
+        width: root.side - 12px;
+        Cover {
+            x: 0;
+            width: 52px;
+            height: 52px;
+            img: App.cover;
+            has-img: App.has-cover;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    App.act("open-playing", "context", 0);
+                }
+            }
+        }
+        VerticalLayout {
+            x: 64px;
+            width: min(max(name.preferred-width, artist.preferred-width), parent.width - 104px);
+            alignment: center;
+            spacing: 3px;
+            name := Label {
+                text: App.track;
+                font-weight: 600;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("open-playing", "album", 0);
+                    }
+                }
+            }
+            artist := Label {
+                text: App.by;
+                font-size: 12px;
+                color: by.has-hover ? Theme.text : Theme.dim;
+                by := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("open-playing", "artist", 0);
+                    }
+                }
+            }
+        }
+        if !App.talking: IconButton {
+            x: 64px + min(max(name.preferred-width, artist.preferred-width), parent.width - 104px) + 6px;
+            icon: App.saved ? Icons.heart : Icons.heart-off;
+            name: App.saved ? "Remove from Liked Songs" : "Save to Liked Songs";
+            size: 18px;
+            on: App.saved;
+            clicked => {
+                App.act("save-playing", "", 0);
+            }
+        }
+    }
+    Rectangle {
+        x: root.side;
+        width: root.width - 2 * root.side;
+        HorizontalLayout {
+            y: 8px;
+            height: 36px;
+            alignment: center;
+            spacing: 10px;
+            IconButton {
+                y: 2px;
+                icon: App.dj ? Icons.wave : Icons.shuffle;
+                name: App.dj ? "Have the DJ change the music" : "Shuffle";
+                size: 18px;
+                on: App.dj ? App.can-jump : App.shuffle;
+                enabled: !App.dj || App.can-jump;
+                clicked => {
+                    App.act(App.dj ? "jump" : "shuffle", "", 0);
+                }
+            }
+            IconButton {
+                y: 2px;
+                icon: Icons.previous;
+                name: "Previous";
+                size: 24px;
+                clicked => {
+                    App.act("previous", "", 0);
+                }
+            }
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: main.has-hover ? #ffffff : Theme.text;
+                accessible-role: button;
+                accessible-label: App.playing ? "Pause" : "Play";
+                accessible-action-default => {
+                    App.act("toggle", "", 0);
+                }
+                Icon {
+                    commands: App.playing || App.loading ? Icons.pause : Icons.play;
+                    size: 22px;
+                    tint: App.loading ? Theme.faint : Theme.back;
+                }
+                main := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        App.act("toggle", "", 0);
+                    }
+                }
+            }
+            IconButton {
+                y: 2px;
+                icon: Icons.next;
+                name: "Next";
+                size: 24px;
+                clicked => {
+                    App.act("next", "", 0);
+                }
+            }
+            IconButton {
+                y: 2px;
+                icon: App.repeat == 2 ? Icons.repeat-one : Icons.repeat;
+                name: "Repeat";
+                size: 18px;
+                enabled: !App.dj;
+                on: App.repeat > 0 && !App.dj;
+                clicked => {
+                    App.act("repeat", "", 0);
+                }
+            }
+        }
+        Label {
+            x: 0;
+            y: 47px;
+            width: 48px;
+            height: 20px;
+            text: App.talking ? "" : bar.dragging ? App.clock(bar.shown) : App.elapsed;
+            font-size: 11px;
+            color: Theme.dim;
+            horizontal-alignment: right;
+        }
+        bar := Slider {
+            x: 56px;
+            y: 47px;
+            width: parent.width - 112px;
+            name: "Position";
+            enabled: App.track != "" && !App.talking;
+            value: App.talking ? 0 : App.progress;
+            moved(v) => {
+                App.seek(v);
+            }
+        }
+        Label {
+            x: parent.width - 48px;
+            y: 47px;
+            width: 48px;
+            height: 20px;
+            text: App.length;
+            font-size: 11px;
+            color: Theme.dim;
+        }
+        if App.remote != "": Label {
+            y: 64px;
+            width: 100%;
+            height: 14px;
+            text: "Playing on " + App.remote;
+            font-size: 11px;
+            color: Theme.accent;
+            horizontal-alignment: center;
+        }
+    }
+    HorizontalLayout {
+        x: root.width - root.side;
+        width: root.side - 14px;
+        alignment: end;
+        padding-top: 24px;
+        for b in [
+            { id: "lyrics", icon: Icons.lyrics, name: "Lyrics" },
+            { id: "queue", icon: Icons.queue, name: "Queue" },
+            { id: "devices", icon: Icons.speaker, name: "Devices" },
+            { id: "friends", icon: Icons.friends, name: "Friend activity" },
+        ]: IconButton {
+            icon: b.icon;
+            name: b.name;
+            size: 18px;
+            on: App.panel == b.id;
+            clicked => {
+                App.act("panel", b.id, 0);
+            }
+        }
+        IconButton {
+            icon: App.volume > 0 ? Icons.volume : Icons.mute;
+            name: "Mute";
+            size: 18px;
+            clicked => {
+                App.act("mute", "", 0);
+            }
+        }
+        if root.width > 900px: VerticalLayout {
+            padding-top: 6px;
+            Slider {
+                width: 92px;
+                name: "Volume";
+                live: true;
+                value: App.volume;
+                moved(v) => {
+                    App.set-volume(v);
+                }
+            }
+        }
+    }
+}
+
+component Welcome inherits Rectangle {
+    background: Theme.back;
+    VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        Label {
+            text: "Sotto";
+            font-size: 44px;
+            font-weight: 800;
+            horizontal-alignment: center;
+        }
+        Label {
+            text: "Your Spotify, quietly.";
+            font-size: 16px;
+            color: Theme.dim;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 12px;
+            Button {
+                primary: true;
+                text: "Sign in with Spotify";
+                clicked => {
+                    App.act("login", "", 0);
+                }
+            }
+        }
+        Label {
+            text: App.sign-in-note != "" ? App.sign-in-note : "Opens your browser. You need Spotify Premium.";
+            font-size: 12px;
+            color: Theme.faint;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component MenuView inherits Rectangle {
+    property <length> full: App.menu.length * 32px + 12px;
+    TouchArea {
+        clicked => {
+            App.pick("");
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                App.pick("");
+            }
+        }
+        scroll-event(e) => {
+            accept
+        }
+    }
+    box := Rectangle {
+        width: 236px;
+        height: min(root.full, 396px, root.height - 16px);
+        x: clamp(App.menu-x, 8px, root.width - self.width - 8px);
+        y: clamp(App.menu-y, 8px, root.height - self.height - 8px);
+        background: #24272c;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #363a41;
+        clip: true;
+        Flickable {
+            y: 6px;
+            height: parent.height - 12px;
+            content-height: App.menu.length * 32px;
+            for m[i] in App.menu: Rectangle {
+                x: 6px;
+                y: i * 32px;
+                width: box.width - 12px;
+                height: 32px;
+                border-radius: 5px;
+                background: touch.has-hover ? #363a41 : transparent;
+                accessible-role: button;
+                accessible-label: m.label;
+                accessible-action-default => {
+                    App.pick(m.id);
+                }
+                Label {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text: m.label;
+                }
+                touch := TouchArea {
+                    clicked => {
+                        App.pick(m.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Step inherits HorizontalLayout {
+    in property <string> number;
+    in property <string> text;
+    in property <string> about;
+    in property <bool> done;
+    in property <bool> now;
+    spacing: 14px;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: 13px;
+            background: root.now ? Theme.accent : Theme.raised;
+            if root.done: Icon {
+                commands: Icons.check;
+                size: 16px;
+                tint: Theme.accent;
+            }
+            if !root.done: Label {
+                text: root.number;
+                font-size: 12px;
+                font-weight: 700;
+                color: root.now ? Theme.on-accent : Theme.dim;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0;
+        preferred-width: 0;
+        spacing: 4px;
+        Label {
+            height: 26px;
+            text: root.text;
+            font-size: 14px;
+            font-weight: 600;
+            color: root.now || root.done ? Theme.text : Theme.dim;
+        }
+        if root.now: Text {
+            text: root.about;
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
+// Sets up Spotify's player: a download, a key, and picking it once in a Spotify app.
+component PlayerDialog inherits Rectangle {
+    background: #000000a0;
+    TouchArea {
+        clicked => {
+            App.setting-up = false;
+        }
+        scroll-event(e) => {
+            accept
+        }
+    }
+    Rectangle {
+        width: 480px;
+        height: all.preferred-height;
+        border-radius: 12px;
+        background: Theme.panel;
+        TouchArea {}
+        all := VerticalLayout {
+            padding: 24px;
+            spacing: 18px;
+            VerticalLayout {
+                spacing: 6px;
+                Label {
+                    text: "Set up the player";
+                    font-size: 20px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: "Music plays through Soloist, Spotify's own player. This takes a few minutes, once for each computer.";
+                    color: Theme.dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            Step {
+                number: "1";
+                text: "Get the player";
+                about: App.player == 1 ? "Downloading from Spotify…" : App.player == 6 ? App.player-note : "An 11 MB download from Spotify.";
+                now: App.player <= 1 || App.player == 6;
+                done: !self.now;
+                if App.player == 0 || App.player == 6: HorizontalLayout {
+                    alignment: start;
+                    padding-top: 8px;
+                    Button {
+                        primary: true;
+                        text: App.player == 6 ? "Try again" : "Download";
+                        clicked => {
+                            App.act("get-player", "", 0);
+                        }
+                    }
+                }
+            }
+            Step {
+                number: "2";
+                text: "Add your key";
+                about: "Spotify gives each Premium user a key of their own. Sign in on its page, create one, and paste it here. Only the player keeps it.";
+                now: App.player == 2;
+                done: App.player >= 3 && App.player <= 5;
+                if App.player == 2: VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 10px;
+                    secret := Field {
+                        hint: "Paste your key";
+                        secret: true;
+                        accepted(t) => {
+                            App.act("player-key", t, 0);
+                            self.text = "";
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        Button {
+                            primary: true;
+                            text: "Save key";
+                            clicked => {
+                                App.act("player-key", secret.text, 0);
+                                secret.text = "";
+                            }
+                        }
+                        Button {
+                            text: "Open Spotify's page";
+                            clicked => {
+                                App.act("key-page", "", 0);
+                            }
+                        }
+                    }
+                }
+            }
+            Step {
+                number: "3";
+                text: App.player == 5 ? "Linked to your account" : "Link it to your account";
+                about: App.player == 3 ? "Starting the player…" : "Open Spotify on your phone or computer, on the same network. Open its list of devices and pick Sotto. After this once, you don't need that app any more.";
+                now: App.player == 3 || App.player == 4;
+                done: App.player == 5;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    primary: App.player == 5;
+                    text: App.player == 5 ? "Done" : "Later";
+                    clicked => {
+                        App.setting-up = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component NameDialog inherits Rectangle {
+    background: #000000a0;
+    TouchArea {
+        clicked => {
+            App.naming = false;
+        }
+        scroll-event(e) => {
+            accept
+        }
+    }
+    function done() {
+        if (name.text != "") {
+            App.act("create", name.text, 0);
+            App.naming = false;
+        }
+    }
+    Rectangle {
+        width: 360px;
+        height: 168px;
+        border-radius: 12px;
+        background: Theme.panel;
+        TouchArea {}
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            Label {
+                text: "New playlist";
+                font-size: 16px;
+                font-weight: 700;
+            }
+            name := Field {
+                hint: "Name";
+                accepted => {
+                    root.done();
+                }
+                escaped => {
+                    App.naming = false;
+                }
+                init => {
+                    self.focus();
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    text: "Cancel";
+                    clicked => {
+                        App.naming = false;
+                    }
+                }
+                Button {
+                    primary: true;
+                    text: "Create";
+                    clicked => {
+                        root.done();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: App.track != "" && App.playing ? App.track + " · " + App.by : "Sotto";
+    background: Theme.back;
+    min-width: 760px;
+    min-height: 480px;
+    default-font-size: 13px;
+    in-out property <length> start-width: 1120px;
+    in-out property <length> start-height: 740px;
+    preferred-width: self.start-width;
+    preferred-height: self.start-height;
+
+    out property <length> page-width: page.width;
+    out property <length> page-height: page.height;
+    public function scroll-to(y: length) {
+        page.to(y);
+    }
+    public function focus-keys() {
+        keys.focus();
+    }
+    // The clipboard, by way of a text nobody sees
+    public function copy(text: string) {
+        clip.text = text;
+        clip.select-all();
+        clip.copy();
+        clip.text = "";
+    }
+    public function set-search(text: string) {
+        search.text = text;
+    }
+
+    clip := TextInput {
+        visible: false;
+        width: 0;
+        height: 0;
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (App.stage < 3 && App.stage != 0) {
+                return reject;
+            }
+            if (e.text == " ") {
+                App.act("toggle", "", 0);
+                return accept;
+            }
+            if (e.text == Key.Escape) {
+                if (App.menu.length > 0) {
+                    App.pick("");
+                } else if (App.panel != "") {
+                    App.act("panel", App.panel, 0);
+                }
+                return accept;
+            }
+            if (e.modifiers.control) {
+                if (e.text == "f" || e.text == "k" || e.text == "l") {
+                    search.select();
+                    return accept;
+                }
+                if (e.text == Key.RightArrow) {
+                    App.act("next", "", 0);
+                    return accept;
+                }
+                if (e.text == Key.LeftArrow) {
+                    App.act("previous", "", 0);
+                    return accept;
+                }
+                if (e.text == Key.UpArrow) {
+                    App.set-volume(min(1, App.volume + 0.05));
+                    return accept;
+                }
+                if (e.text == Key.DownArrow) {
+                    App.set-volume(max(0, App.volume - 0.05));
+                    return accept;
+                }
+                if (e.text == "[") {
+                    App.act("back", "", 0);
+                    return accept;
+                }
+                if (e.text == "]") {
+                    App.act("forward", "", 0);
+                    return accept;
+                }
+                if (e.text == "s") {
+                    App.act("shuffle", "", 0);
+                    return accept;
+                }
+                if (e.text == "r") {
+                    App.act("repeat", "", 0);
+                    return accept;
+                }
+                if (e.text == ",") {
+                    App.act("go", "settings", 0);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        sidebar := Sidebar {
+            x: 0;
+            y: 0;
+            width: 260px;
+            height: root.height - bar.height;
+        }
+        middle := Rectangle {
+            x: sidebar.width;
+            y: 0;
+            width: root.width - self.x - panel-space;
+            height: root.height - bar.height;
+            property <length> panel-space: App.panel != "" ? 310px : 0px;
+            header := Rectangle {
+                y: App.mac ? 28px : 6px;
+                height: 48px;
+                IconButton {
+                    x: 14px;
+                    icon: Icons.back;
+                    name: "Back";
+                    size: 24px;
+                    enabled: App.can-back;
+                    clicked => {
+                        App.act("back", "", 0);
+                    }
+                }
+                IconButton {
+                    x: 46px;
+                    icon: Icons.forward;
+                    name: "Forward";
+                    size: 24px;
+                    enabled: App.can-forward;
+                    clicked => {
+                        App.act("forward", "", 0);
+                    }
+                }
+                search := Field {
+                    x: 88px;
+                    width: min(400px, parent.width - 150px);
+                    icon: Icons.search;
+                    hint: "Search songs, artists, albums, podcasts";
+                    accepted(t) => {
+                        App.act("search", t, 0);
+                        keys.focus();
+                    }
+                    edited(t) => {
+                        App.act("typed", t, 0);
+                    }
+                    escaped => {
+                        keys.focus();
+                    }
+                }
+                IconButton {
+                    x: parent.width - 46px;
+                    icon: Icons.settings;
+                    name: "Settings";
+                    on: App.place == "settings";
+                    clicked => {
+                        App.act("go", "settings", 0);
+                    }
+                }
+            }
+            page := PageView {
+                y: header.y + header.height + 4px;
+                height: parent.height - self.y;
+                visible: App.place != "settings";
+            }
+            if App.place == "settings": SettingsView {
+                y: page.y;
+                height: page.height;
+            }
+            if App.stage == 4: Rectangle {
+                y: parent.height - 34px;
+                height: 34px;
+                background: Theme.raised;
+                Label {
+                    text: "Offline. Trying to reach Spotify…";
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+            }
+        }
+        if App.panel != "": Panel {
+            x: root.width - self.width;
+            y: 0;
+            width: 309px;
+            height: root.height - bar.height;
+        }
+        bar := PlayerBar {
+            x: 0;
+            y: root.height - self.height;
+            width: root.width;
+            height: 80px;
+        }
+    }
+    if App.toast != "": Rectangle {
+        y: root.height - 128px;
+        width: min(message.preferred-width + 36px, root.width - 40px);
+        height: 36px;
+        border-radius: 18px;
+        background: Theme.text;
+        message := Label {
+            width: parent.width - 32px;
+            text: App.toast;
+            color: Theme.back;
+            horizontal-alignment: center;
+        }
+    }
+    if App.menu.length > 0: MenuView {}
+    if App.naming: NameDialog {}
+    if App.setting-up: PlayerDialog {}
+    if App.stage == 1: Welcome {}
+}
+
+export { Theme, Icons }

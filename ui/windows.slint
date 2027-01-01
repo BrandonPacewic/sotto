@@ -1,0 +1,34 @@
+export * from "main.slint";
+
+// Windows' notification area: how to get back to a closed window.
+export component Tray inherits SystemTrayIcon {
+    in property <image> picture;
+    icon: root.picture;
+    callback show();
+    callback toggle();
+    callback quit();
+    tooltip: "Sotto";
+    clicked => {
+        root.show();
+    }
+    Menu {
+        MenuItem {
+            title: "Open Sotto";
+            activated => {
+                root.show();
+            }
+        }
+        MenuItem {
+            title: "Play or pause";
+            activated => {
+                root.toggle();
+            }
+        }
+        MenuItem {
+            title: "Quit";
+            activated => {
+                root.quit();
+            }
+        }
+    }
+}
