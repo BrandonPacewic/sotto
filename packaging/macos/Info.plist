@@ -12,6 +12,7 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Lets the Spotify app find Sotto, so that you can link it to your account.</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 	<key>NSRequiresAquaSystemAppearance</key><false/>
