@@ -22,6 +22,7 @@ export struct CardData {
     round: bool,
     tint: color,
     glyph: int, // 0 note, 1 heart, 2 person, 3 a category's colour alone
+    plays: bool,
 }
 
 // A line of a page, or of the library. Rust keeps as many as fit the window and moves them.
@@ -53,6 +54,7 @@ export struct RowData {
 export struct MenuEntry {
     id: string,
     label: string,
+    on: bool,
 }
 
 export component Label inherits Text {
@@ -103,11 +105,12 @@ export component IconButton inherits Rectangle {
 export component Button inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
+    in property <bool> lifted; // on something raised
     callback clicked();
     height: 34px;
     min-width: label.preferred-width + 36px;
     border-radius: 17px;
-    background: root.primary ? (touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent) : (touch.has-hover ? Theme.pressed : Theme.raised);
+    background: root.primary ? (touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent) : root.lifted ? (touch.has-hover ? #363a41 : Theme.pressed) : (touch.has-hover ? Theme.pressed : Theme.raised);
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => {
@@ -348,25 +351,61 @@ export component Field inherits Rectangle {
     }
 }
 
+// A line that is being dragged to another place in its list.
+export global Drag {
+    in-out property <string> list; // none when empty
+    in-out property <int> from;
+    in-out property <int> slot;
+    in-out property <string> title;
+    in-out property <length> x;
+    in-out property <length> y;
+    public pure function gap(y: length, first: length, count: int) -> int {
+        return clamp(round((y - first) / 52px), 0, count);
+    }
+}
+
 // A list of any length: Rust fills `rows` with the part in view.
 export component Slots inherits Rectangle {
     in property <length> total;
     in-out property <length> offset <=> flick.content-y;
     out property <length> view-height: flick.height;
     callback scrolled(length);
+    // While one of its lines is dragged: where to, and the lines it can go between
+    in property <bool> dragging;
+    in property <length> drag-y;
+    in property <length> drag-first;
+    in property <int> drag-count;
+    property <length> pointer: root.drag-y - root.absolute-position.y;
     clip: true;
+    Timer {
+        interval: 16ms;
+        running: root.dragging && (root.pointer < 36px || root.pointer > root.height - 36px);
+        triggered => {
+            root.to(-flick.content-y + (root.pointer < 36px ? max(root.pointer - 36px, -60px) : min(root.pointer - root.height + 36px, 60px)) / 3);
+        }
+    }
     public function to(y: length) {
         flick.content-y = min(0px, max(-y, flick.height - max(root.total, flick.height)));
     }
     flick := Flickable {
         width: 100%;
         height: 100%;
+        // The mouse drags lines, not the list
+        mouse-drag-pan-enabled: false;
         content-width: self.width;
         content-height: max(root.total, self.height);
         changed content-y => {
             root.scrolled(-self.content-y);
         }
         @children
+    }
+    if root.dragging: Rectangle {
+        x: 12px;
+        y: root.drag-first + Drag.gap(root.pointer - flick.content-y, root.drag-first, root.drag-count) * 52px + flick.content-y - 1px;
+        width: root.width - 24px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
     }
     if root.total > flick.height: Rectangle {
         x: root.width - 10px;

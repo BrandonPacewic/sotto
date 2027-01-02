@@ -40,6 +40,8 @@ pub struct Card {
     pub color: u32,
     pub pinned: bool,
     pub editable: bool,
+    /// What the user wrote about a playlist of their own.
+    pub about: Box<str>,
 }
 
 impl Card {
@@ -88,11 +90,203 @@ pub struct Lyrics {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Friend {
+    pub uri: Box<str>,
     pub name: Box<str>,
     pub track: Box<str>,
     pub track_uri: Box<str>,
     pub image: Box<str>,
     pub at_ms: u64,
+}
+
+/// Listening together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Jam {
+    pub id: Box<str>,
+    /// Lets others in.
+    pub token: Box<str>,
+    /// The user started it.
+    pub hosting: bool,
+    pub people: Vec<Member>,
+    /// Guests may only add songs, not change what plays.
+    pub queue_only: bool,
+    /// Commands go to the Jam, which passes them on to all players.
+    pub relayed: bool,
+    /// The user hears it here, and not from the host's speaker.
+    pub listening: bool,
+    at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Member {
+    pub id: Box<str>,
+    pub uri: Box<str>,
+    pub name: Box<str>,
+    pub image: Box<str>,
+    pub host: bool,
+    pub me: bool,
+}
+
+impl Jam {
+    /// News may come out of order.
+    pub fn older_than(&self, other: &Self) -> bool {
+        self.id == other.id && self.at < other.at
+    }
+
+    pub fn title(&self) -> String {
+        match self.people.iter().find(|p| p.host) {
+            _ if self.hosting => "Your Jam".into(),
+            Some(host) => format!("{}’s Jam", host.name),
+            None => "Jam".into(),
+        }
+    }
+}
+
+fn number(v: &Value) -> u64 {
+    v.as_u64()
+        .or(v.as_str().and_then(|n| n.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// `None` for a Jam that is over, or was never started.
+pub fn jam(v: &Value) -> Option<Jam> {
+    let id = v["session_id"].as_str().filter(|id| !id.is_empty())?;
+    if v["active"] == false {
+        return None;
+    }
+    let owner = &v["session_owner_id"];
+    let hosting = v["is_session_owner"] == true;
+    let mut people: Vec<Member> = v["session_members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| Member {
+            id: s(&m["id"]),
+            uri: match m["username"].as_str() {
+                Some(name) if !name.is_empty() => format!("spotify:user:{name}").into(),
+                _ => "".into(),
+            },
+            name: match m["display_name"].as_str() {
+                Some(name) if !name.is_empty() => name.into(),
+                _ => "Guest".into(),
+            },
+            image: s(&m["image_url"]),
+            host: m["id"] == *owner,
+            me: m["is_current_user"] == true,
+        })
+        .collect();
+    people.sort_by_key(|p| !p.host);
+    let mine = v["session_members"]
+        .as_array()
+        .and_then(|all| all.iter().find(|m| m["is_current_user"] == true));
+    Some(Jam {
+        id: id.into(),
+        token: s(&v["join_session_token"]),
+        hosting,
+        people,
+        queue_only: v["queue_only_mode"] == true,
+        relayed: v["redirect_commands"].as_bool().unwrap_or(!hosting),
+        listening: hosting || mine.is_none_or(|m| m["is_listening"] != false),
+        at: number(&v["timestamp"]),
+    })
+}
+
+/// The token in a link to a Jam, of any of the forms it has.
+pub fn jam_token(text: &str) -> Option<&str> {
+    ["socialsession/", "socialsession:", "open.spotify.com/jam/"]
+        .iter()
+        .find_map(|before| {
+            let (_, rest) = text.split_once(before)?;
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            (len >= 16).then(|| &rest[..len])
+        })
+}
+
+/// Short links to Jams, and to other things in Spotify.
+pub fn short_link(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = text.strip_prefix("https://").unwrap_or(text);
+    let id = rest.strip_prefix("spotify.link/")?;
+    let id = id.split(['?', '#', '/']).next()?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| format!("https://spotify.link/{id}"))
+}
+
+/// A person's page, from their profile and who they follow and are followed by.
+pub fn profile(v: &Value, following: &Value, followers: &Value) -> Option<(Hero, Vec<Shelf>)> {
+    let uri = v["uri"].as_str()?;
+    let count = |v: &Value| thousands(v.as_u64().unwrap_or(0));
+    let hero = Hero {
+        uri: uri.into(),
+        kind: "Profile".into(),
+        title: s(&v["name"]),
+        sub: format!(
+            "{} followers  ·  {} following",
+            count(&v["followers_count"]),
+            count(&v["following_count"])
+        )
+        .into(),
+        image: s(&v["image_url"]),
+        color: v["color"].as_u64().unwrap_or(0) as u32 & 0xff_ffff,
+        saved: v["is_following"] == true,
+        owned: v["is_current_user"] == true,
+        ..Default::default()
+    };
+    let shelf = |title: &str, all: &Value, sub: &dyn Fn(&Value) -> Box<str>| Shelf {
+        title: title.into(),
+        uri: "".into(),
+        cards: all
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| Card {
+                uri: s(&p["uri"]),
+                title: s(&p["name"]),
+                sub: sub(p),
+                image: web_image(&p["image_url"]),
+                ..Default::default()
+            })
+            .filter(|c| !c.uri.is_empty() && !c.title.is_empty())
+            .collect(),
+    };
+    let person = |p: &Value| -> Box<str> {
+        if p["uri"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("spotify:artist:"))
+        {
+            "Artist".into()
+        } else {
+            "Profile".into()
+        }
+    };
+    let mut shelves = vec![
+        shelf(
+            "Recently played artists",
+            &v["recently_played_artists"],
+            &|_| "Artist".into(),
+        ),
+        shelf("Public playlists", &v["public_playlists"], &|p| {
+            s(&p["owner_name"])
+        }),
+        shelf("Following", &following["profiles"], &person),
+        shelf("Followers", &followers["profiles"], &person),
+    ];
+    shelves.retain(|s| !s.cards.is_empty());
+    Some((hero, shelves))
+}
+
+/// Pictures go by addresses, or by Spotify's names for them.
+fn web_image(v: &Value) -> Box<str> {
+    let url = v.as_str().unwrap_or_default();
+    if let Some(id) = url.strip_prefix("spotify:image:") {
+        format!("https://i.scdn.co/image/{id}").into()
+    } else if let Some(ids) = url.strip_prefix("spotify:mosaic:") {
+        format!("https://mosaic.scdn.co/300/{}", ids.replace(':', "")).into()
+    } else {
+        url.into()
+    }
 }
 
 fn s(v: &Value) -> Box<str> {
@@ -260,12 +454,15 @@ pub fn card(v: &Value) -> Option<Card> {
             c.image = picture(&v["images"]["items"][0]["sources"], 200);
             c.color = color(&v["images"]["items"][0]);
             let about = plain(v["description"].as_str().unwrap_or_default());
+            c.editable = v["currentUserCapabilities"]["canEditItems"] == true;
+            if c.editable {
+                c.about = about.as_str().into();
+            }
             c.sub = if about.is_empty() {
                 s(&v["ownerV2"]["data"]["name"])
             } else {
                 about.into()
             };
-            c.editable = v["currentUserCapabilities"]["canEditItems"] == true;
         }
         Some("PseudoPlaylist") => {
             c.sub = match v["count"].as_u64() {
@@ -292,6 +489,7 @@ pub fn card(v: &Value) -> Option<Card> {
             if c.title.is_empty() {
                 c.title = s(&v["name"]);
             }
+            c.image = picture(&v["avatar"]["sources"], 200);
             c.sub = "Profile".into();
         }
         Some("Folder") => c.sub = "Folder".into(),
@@ -427,6 +625,7 @@ pub fn search(data: &Value) -> Found {
         shelf("Artists", &r["artists"]),
         shelf("Albums", &r["albumsV2"]),
         shelf("Playlists", &r["playlists"]),
+        shelf("People", &r["users"]),
         shelf("Podcasts", &r["podcasts"]),
         shelf("Episodes", &r["episodes"]),
     ];
@@ -784,6 +983,7 @@ pub fn friends(v: &Value) -> Vec<Friend> {
         .into_iter()
         .flatten()
         .map(|f| Friend {
+            uri: s(&f["user"]["uri"]),
             name: s(&f["user"]["name"]),
             track: format!(
                 "{}  ·  {}",
@@ -831,6 +1031,69 @@ mod tests {
         );
         // an escaped entity is unescaped once
         assert_eq!(plain("&amp;lt;"), "&lt;");
+    }
+
+    #[test]
+    fn a_jam_lists_its_host_first() {
+        let guest = json!({
+            "session_id": "one", "join_session_token": "token", "session_owner_id": "b",
+            "is_session_owner": false, "queue_only_mode": true, "timestamp": "20",
+            "session_members": [
+                {"id": "a", "username": "me", "display_name": "", "is_current_user": true,
+                 "is_listening": false},
+                {"id": "b", "username": "ines", "display_name": "Ines"},
+            ],
+        });
+        let jam = jam(&guest).unwrap();
+        assert_eq!(jam.title(), "Ines’s Jam");
+        assert!(jam.people[0].host && !jam.people[0].me);
+        assert_eq!(&*jam.people[0].uri, "spotify:user:ines");
+        assert_eq!(&*jam.people[1].name, "Guest");
+        assert!(jam.people[1].me);
+        assert!(jam.queue_only && jam.relayed && !jam.listening && !jam.hosting);
+        let mut later = guest.clone();
+        later["timestamp"] = json!(21);
+        assert!(jam.older_than(&super::jam(&later).unwrap()));
+    }
+
+    #[test]
+    fn a_jam_that_is_over_is_none() {
+        assert_eq!(jam(&json!({})), None);
+        assert_eq!(jam(&json!({"session_id": ""})), None);
+        assert_eq!(jam(&json!({"session_id": "one", "active": false})), None);
+    }
+
+    #[test]
+    fn links_to_jams_are_recognized() {
+        let token = "6aUOeCRYpNipAG6Lf3wNiF";
+        for link in [
+            format!("https://open.spotify.com/socialsession/{token}?si=x"),
+            format!("https://open.spotify.com/jam/{token}"),
+            format!("spotify:socialsession:{token}"),
+        ] {
+            assert_eq!(jam_token(&link), Some(token));
+        }
+        assert_eq!(jam_token("https://open.spotify.com/track/x"), None);
+        assert_eq!(jam_token("socialsession/short"), None);
+        assert_eq!(
+            short_link(" spotify.link/abC1?x=y ").as_deref(),
+            Some("https://spotify.link/abC1")
+        );
+        assert_eq!(short_link("https://example.com/spotify.link/abC1"), None);
+        assert_eq!(short_link("https://spotify.link/"), None);
+    }
+
+    #[test]
+    fn a_profile_shows_who_it_is_and_if_followed() {
+        let person = json!({
+            "uri": "spotify:user:ines", "name": "Ines", "followers_count": 1200,
+            "following_count": 3, "is_following": true,
+        });
+        let (hero, _) = profile(&person, &json!([]), &json!([])).unwrap();
+        assert_eq!(&*hero.title, "Ines");
+        assert_eq!(&*hero.sub, "1,200 followers  ·  3 following");
+        assert!(hero.saved && !hero.owned);
+        assert!(profile(&json!({}), &json!([]), &json!([])).is_none());
     }
 
     #[test]

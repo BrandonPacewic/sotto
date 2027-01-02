@@ -16,13 +16,14 @@ use crate::bus::Media;
 #[cfg(not(target_os = "linux"))]
 use crate::media::Media;
 use crate::{
-    App as Ui, CardData, DeviceData, FriendData, HeroData, MainWindow, MenuEntry, RowData,
+    App as Ui, CardData, DeviceData, FriendData, HeroData, MainWindow, MenuEntry, PersonData,
+    RowData,
     engine::{Cmd, Content, DJ, Event, LIKED, PAGE, Place, Playback},
     images::Key,
     list::{GRID, Kind, Line, List},
-    model::{Card, Lyrics, Track, clock},
+    model::{self, Card, Friend, Jam, Lyrics, Track, clock},
     platform,
-    settings::Settings,
+    settings::{Order, Settings},
     soloist::Setup,
     update::{self, Update},
 };
@@ -32,6 +33,10 @@ const PICTURES: usize = 6 << 20;
 /// Pages kept to go back to without loading.
 const PAGES: usize = 3;
 const CARD: f32 = 156.0;
+/// Room to breathe at the end of a page.
+const END: f32 = 16.0;
+/// How often friends are looked up while they are shown.
+const FRIENDS: Duration = Duration::from_secs(60);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -129,6 +134,10 @@ pub struct App {
 
     panel: &'static str,
     lyrics: Option<(Box<str>, Option<Lyrics>)>,
+    jam: Option<Jam>,
+    jam_busy: bool,
+    friends: Result<Vec<Friend>, String>,
+    friends_timer: Timer,
     stage: i32,
     player: Setup,
     /// The set-up was offered since the app started.
@@ -152,6 +161,7 @@ pub struct App {
 enum Target {
     Track(Box<Track>, bool),
     Card(Card),
+    Sort,
 }
 
 pub fn start(
@@ -192,6 +202,10 @@ pub fn start(
         unmute: 0,
         panel: "",
         lyrics: None,
+        jam: None,
+        jam_busy: false,
+        friends: Err("Loading…".into()),
+        friends_timer: Timer::default(),
         stage: 0,
         player: Setup::Starting,
         offered: false,
@@ -257,10 +271,16 @@ fn place_name(place: &Place) -> &'static str {
 pub fn link(text: &str) -> Option<String> {
     let text = text.trim();
     const KINDS: [&str; 5] = ["track", "album", "artist", "playlist", "show"];
+    let known = |kind: &str, id: &str| {
+        let plain = id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        plain && !id.is_empty() && (kind == "user" || KINDS.contains(&kind) && id.len() == 22)
+    };
     if let Some(rest) = text.strip_prefix("spotify:") {
         let mut parts = rest.split(':');
         let (kind, id) = (parts.next()?, parts.next()?);
-        return (KINDS.contains(&kind) && id.len() == 22).then(|| text.to_string());
+        return (known(kind, id) && parts.next().is_none()).then(|| text.to_string());
     }
     let (_, path) = text.split_once("open.spotify.com/")?;
     let mut parts = path.split(['?', '#']).next()?.split('/');
@@ -269,8 +289,7 @@ pub fn link(text: &str) -> Option<String> {
         kind = parts.next()?;
     }
     let id = parts.next()?;
-    (KINDS.contains(&kind) && id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| format!("spotify:{kind}:{id}"))
+    known(kind, id).then(|| format!("spotify:{kind}:{id}"))
 }
 
 fn web_address(uri: &str) -> String {
@@ -327,6 +346,7 @@ impl App {
         ui.on_open_menu(|what, i, x, y| with(move |a| a.open_menu(&what, i, x, y)));
         ui.on_pick(|id| with(move |a| a.pick(&id)));
         ui.on_set(|name, v| with(move |a| a.set(&name, v)));
+        ui.on_move(|list, from, to| with(move |a| a.moved(&list, from as usize, to as usize)));
         let weak = window.as_weak();
         ui.on_clock(move |part| {
             let ms = weak
@@ -376,6 +396,7 @@ impl App {
         self.look_for_update(false);
         self.show_library();
         self.show_panel();
+        self.show_people();
         self.show_playback();
         self.show_page();
         if self.page.is_none() && self.stage == 3 {
@@ -412,6 +433,7 @@ impl App {
         });
         self.visible = false;
         self.tick.stop();
+        self.friends_timer.stop();
         if let Some(page) = &self.page {
             self.restore = page.offset;
         }
@@ -433,6 +455,7 @@ impl App {
         }
         self.visible = visible;
         self.progress();
+        self.watch_friends();
         if visible {
             self.look_for_update(false);
         }
@@ -647,7 +670,7 @@ impl App {
         ui.set_failure(self.failure.as_str().into());
         self.lay_out();
         let (offset, height) = (self.restore, self.list.height());
-        let offset = offset.min((height - self.list.view).max(0.0));
+        let offset = offset.min((height + END - self.list.view).max(0.0));
         self.scroll_to(offset);
         self.show_hero();
     }
@@ -656,7 +679,7 @@ impl App {
         let Some(hero) = self.page.as_ref().and_then(|p| p.content.hero.clone()) else {
             return;
         };
-        let round = hero.uri.starts_with("spotify:artist:");
+        let round = person(&hero.uri);
         let (img, _) = self.picture(&hero.image, 168.0, if round { 84.0 } else { 8.0 });
         let Some(ui) = self.ui() else { return };
         ui.set_hero(HeroData {
@@ -782,19 +805,34 @@ impl App {
             let rows = if shelf.uri.is_empty() { 3 } else { 1 };
             cards(list, i, shelf.cards.len(), rows);
         }
-        if page.tracks.is_empty() && c.grid.is_empty() && c.shelves.is_empty() {
+        if page.tracks.is_empty()
+            && c.grid.is_empty()
+            && c.shelves.is_empty()
+            && !c.hero.as_ref().is_some_and(|h| &*h.kind == "Profile")
+        {
             list.push(heading("Nothing here yet", ""), 52.0);
-        }
-        // Room to breathe at the end
-        if let Some(last) = list.lines.last_mut() {
-            last.h += 16.0;
         }
         self.set_total();
     }
 
+    /// The songs on the page can be put in another order.
+    fn movable(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| {
+            p.content
+                .hero
+                .as_ref()
+                .is_some_and(|h| h.editable && h.uri.starts_with("spotify:playlist:"))
+        })
+    }
+
     fn set_total(&self) {
         if let Some(ui) = self.ui() {
-            ui.set_total(self.list.height());
+            let song = |l: &&Line| matches!(l.kind, Kind::Track(_));
+            let songs = self.list.lines.iter().filter(song).count();
+            let first = self.list.lines.iter().find(song).map_or(0.0, |l| l.y);
+            ui.set_movable(if self.movable() { songs as i32 } else { 0 });
+            ui.set_movable_y(first);
+            ui.set_total(self.list.height() + END);
         }
     }
 
@@ -889,6 +927,7 @@ impl App {
                 (
                     RowData {
                         kind: 7,
+                        index: *i as i32,
                         uri: c.uri.as_ref().into(),
                         title: c.title.as_ref().into(),
                         sub: c.sub.as_ref().into(),
@@ -918,6 +957,7 @@ impl App {
             round,
             tint: rgb(c.color),
             glyph: glyph(c),
+            plays: glyph(c) != 3 && !c.uri.starts_with("spotify:user:"),
         }
     }
 
@@ -1017,6 +1057,13 @@ impl App {
             self.side.push(Kind::Entry(i), 52.0);
         }
         if let Some(ui) = self.ui() {
+            // Only playlists have an order of the user's own, and they come first then
+            let own = self.settings.order == Order::Own && self.filter <= 1;
+            let playlists = self
+                .side_cards
+                .iter()
+                .take_while(|i| arranged(&self.library[**i]));
+            ui.set_arrangeable(if own { playlists.count() as i32 } else { 0 });
             ui.set_filter(self.filter);
             ui.set_library_total(self.side.height());
         }
@@ -1065,14 +1112,10 @@ impl App {
         match self.panel {
             "queue" => self.show_queue(),
             "lyrics" => self.show_lyrics(),
-            "friends" => {
-                if let Some(ui) = self.ui() {
-                    ui.set_friends_note("Loading…".into());
-                }
-                self.send(Cmd::Friends);
-            }
+            "friends" => self.show_people(),
             _ => {}
         }
+        self.watch_friends();
         self.progress();
     }
 
@@ -1112,6 +1155,175 @@ impl App {
             ui.set_lyrics_note(note.as_str().into());
         }
         self.progress();
+    }
+
+    // ---- friends ----
+
+    /// Friends' songs go on changing: looked up now and then, while somebody looks.
+    fn watch_friends(&self) {
+        if self.panel != "friends" || !self.visible || self.stage != 3 {
+            self.friends_timer.stop();
+            return;
+        }
+        self.send(Cmd::Friends);
+        self.friends_timer.start(TimerMode::Repeated, FRIENDS, || {
+            with(|a| a.send(Cmd::Friends))
+        });
+    }
+
+    fn show_people(&mut self) {
+        let jam = self.jam.clone();
+        if let Some(ui) = self.ui() {
+            ui.set_jam(jam.as_ref().map(Jam::title).unwrap_or_default().into());
+            ui.set_jam_busy(self.jam_busy);
+            ui.set_jam_hosting(jam.as_ref().is_some_and(|j| j.hosting));
+            ui.set_jam_queue_only(jam.as_ref().is_some_and(|j| j.queue_only));
+        }
+        if self.window.is_none() || self.panel != "friends" {
+            return;
+        }
+        let hosting = jam.as_ref().is_some_and(|j| j.hosting);
+        let people: Vec<PersonData> = jam
+            .iter()
+            .flat_map(|j| &j.people)
+            .map(|p| {
+                let (img, _) = self.picture(&p.image, 32.0, 16.0);
+                PersonData {
+                    id: p.id.as_ref().into(),
+                    user: p.uri.as_ref().into(),
+                    name: p.name.as_ref().into(),
+                    tag: match (p.host, p.me) {
+                        (true, true) => "You, the host",
+                        (true, false) => "Host",
+                        (false, true) => "You",
+                        _ => "",
+                    }
+                    .into(),
+                    has_img: img.is_some(),
+                    img: img.unwrap_or_default(),
+                    removable: hosting && !p.me,
+                }
+            })
+            .collect();
+        let note = match &self.friends {
+            Ok(f) if f.is_empty() => {
+                "Nobody is sharing what they listen to. Search for friends by name and follow them: who shares it shows up here."
+            }
+            Ok(_) => "",
+            Err(e) => e,
+        };
+        let note: SharedString = note.into();
+        let now = now_ms();
+        let friends: Vec<FriendData> = self
+            .friends
+            .clone()
+            .unwrap_or_default()
+            .iter()
+            .map(|f| {
+                let (img, _) = self.picture(&f.image, 32.0, 16.0);
+                FriendData {
+                    name: f.name.as_ref().into(),
+                    user: f.uri.as_ref().into(),
+                    has_img: img.is_some(),
+                    img: img.unwrap_or_default(),
+                    track: f.track.as_ref().into(),
+                    uri: f.track_uri.as_ref().into(),
+                    time: match now.saturating_sub(f.at_ms) / 60_000 {
+                        0..5 => "now".into(),
+                        m @ 5..60 => slint::format!("{m} min"),
+                        m @ 60..1440 => slint::format!("{} hr", m / 60),
+                        m => slint::format!("{} d", m / 1440),
+                    },
+                }
+            })
+            .collect();
+        if let Some(ui) = self.ui() {
+            ui.set_jam_people(ModelRc::new(VecModel::from(people)));
+            ui.set_friends(ModelRc::new(VecModel::from(friends)));
+            ui.set_friends_note(note);
+        }
+    }
+
+    fn join(&mut self, link: &str, here: bool) {
+        self.send(Cmd::JoinJam {
+            link: link.trim().into(),
+            here,
+        });
+        if self.panel != "friends" {
+            self.act("panel", "friends", 0);
+        }
+    }
+
+    // ---- putting things in order ----
+
+    /// Line `from` was dragged to before line `to`.
+    fn moved(&mut self, list: &str, from: usize, to: usize) {
+        if to == from || to == from + 1 {
+            return;
+        }
+        if list == "page" {
+            self.move_song(from, to);
+        } else {
+            self.move_playlist(from, to);
+        }
+    }
+
+    fn move_song(&mut self, from: usize, to: usize) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let (Place::Uri(playlist), Some(Some(song))) = (page.place.clone(), page.tracks.get(from))
+        else {
+            return;
+        };
+        let before = match page.tracks.get(to) {
+            None => None,
+            Some(Some(next)) => Some(next.uid.clone()),
+            Some(None) => return self.notice("The list is still loading. Try again in a moment."),
+        };
+        let uid = song.uid.clone();
+        let between = &page.tracks[from.min(to)..from.max(to).min(page.tracks.len())];
+        let shown = between.iter().all(Option::is_some);
+        if shown {
+            let song = page.tracks.remove(from);
+            page.tracks
+                .insert(if to > from { to - 1 } else { to }, song);
+        }
+        self.send(Cmd::Move {
+            playlist,
+            uid,
+            before,
+            shown,
+        });
+        self.list.invalidate();
+        self.fill_page(false);
+    }
+
+    fn move_playlist(&mut self, from: usize, to: usize) {
+        let all = &self.side_cards;
+        let Some(&old) = all.get(from) else { return };
+        let card = self.library[old].clone();
+        if !card.uri.starts_with("spotify:playlist:") {
+            return self.notice("This one keeps its place. Playlists can be moved.");
+        }
+        let next = all[to.min(all.len())..]
+            .iter()
+            .map(|i| &self.library[*i])
+            .take_while(|c| arranged(c))
+            .find(|c| c.uri.starts_with("spotify:playlist:"));
+        let before = next.map(|c| c.uri.clone());
+        self.library.remove(old);
+        let place = match &before {
+            Some(uri) => self.library.iter().position(|c| c.uri == *uri),
+            None => self.library.iter().position(|c| !arranged(c)),
+        };
+        let place = place.unwrap_or(self.library.len());
+        self.library.insert(place, card.clone());
+        self.send(Cmd::Arrange {
+            playlist: card.uri,
+            before,
+        });
+        self.show_library();
     }
 
     // ---- playback ----
@@ -1435,10 +1647,29 @@ impl App {
                 }
             }
             "transfer" => self.send(Cmd::Transfer(arg.into())),
+            "start-jam" => {
+                self.jam_busy = true;
+                self.show_people();
+                self.send(Cmd::StartJam);
+            }
+            "join-jam" => self.join(arg, n != 0),
+            "leave-jam" => self.send(Cmd::LeaveJam),
+            "invite" => self.send(Cmd::Invite),
+            "uninvite" => self.send(Cmd::Uninvite(arg.into())),
+            "queue-only" => self.send(Cmd::QueueOnly(n != 0)),
+            "open-me" => self.send(Cmd::Me),
             "name-playlist" => {
                 self.menu_for = None;
-                if let Some(ui) = self.ui() {
-                    ui.set_naming(true);
+                self.name_playlist(None);
+            }
+            "rename" => {
+                if let Some(Target::Card(c)) = self.menu_for.take() {
+                    let (name, about) = arg.split_once('\n').unwrap_or((arg, ""));
+                    self.send(Cmd::Rename {
+                        playlist: c.uri,
+                        name: name.trim().into(),
+                        about: about.trim().into(),
+                    });
                 }
             }
             "create" => {
@@ -1455,8 +1686,27 @@ impl App {
         }
     }
 
+    /// Asks for the name of a new playlist, or of this one.
+    fn name_playlist(&self, old: Option<&Card>) {
+        if let Some(ui) = self.ui() {
+            ui.set_renaming(old.is_some());
+            ui.set_old_name(old.map_or("", |c| &c.title).into());
+            ui.set_old_about(old.map_or("", |c| &c.about).into());
+            ui.set_naming(true);
+        }
+    }
+
     fn search(&mut self, text: &str, done: bool) {
         if text.is_empty() {
+            return;
+        }
+        if model::jam_token(text).is_some() || model::short_link(text).is_some() {
+            if done {
+                if let Some(w) = &self.window {
+                    w.invoke_set_search("".into());
+                }
+                self.join(text, true);
+            }
             return;
         }
         if let Some(uri) = link(text) {
@@ -1607,7 +1857,9 @@ impl App {
     // ---- menus ----
 
     fn open_menu(&mut self, what: &str, i: i32, x: f32, y: f32) {
-        let target = if i >= 0 {
+        let target = if what == "sort" {
+            Target::Sort
+        } else if i >= 0 {
             let Some(t) = self
                 .row_track(what, i as usize)
                 .filter(|t| !t.uri.is_empty())
@@ -1659,6 +1911,8 @@ impl App {
                 menu.push(("add", "Add to playlist…".into()));
                 if *removable {
                     menu.push(("remove", "Remove from this playlist".into()));
+                    menu.push(("top", "Move to the top".into()));
+                    menu.push(("bottom", "Move to the end".into()));
                 }
                 if !t.is_episode() {
                     menu.push(("radio", "Go to song radio".into()));
@@ -1667,6 +1921,13 @@ impl App {
                 } else {
                     menu.push(("album", "Go to podcast".into()));
                 }
+                menu.push(("copy", "Copy link".into()));
+            }
+            Target::Sort => {
+                let all = Order::ALL.iter().map(|(_, name)| (*name, name.to_string()));
+                menu.extend(all);
+            }
+            Target::Card(c) if c.uri.starts_with("spotify:user:") => {
                 menu.push(("copy", "Copy link".into()));
             }
             Target::Card(c) => {
@@ -1680,7 +1941,10 @@ impl App {
                 let listed = self.library.iter().any(|l| l.uri == c.uri);
                 if &*c.uri != LIKED {
                     match (listed, c.editable) {
-                        (true, true) => menu.push(("delete", "Delete playlist…".into())),
+                        (true, true) => {
+                            menu.push(("edit", "Edit name and description…".into()));
+                            menu.push(("delete", "Delete playlist…".into()));
+                        }
                         (true, false) => menu.push(("unsave", "Remove from your library".into())),
                         _ => menu.push(("keep", "Save to your library".into())),
                     }
@@ -1697,9 +1961,12 @@ impl App {
     }
 
     fn show_menu<S: AsRef<str>>(&self, menu: Vec<(S, String)>) {
+        let order = Order::ALL.iter().find(|(o, _)| *o == self.settings.order);
+        let sorting = matches!(self.menu_for, Some(Target::Sort));
         let entries: Vec<MenuEntry> = menu
             .into_iter()
             .map(|(id, label)| MenuEntry {
+                on: sorting && order.is_some_and(|(_, name)| *name == id.as_ref()),
                 id: id.as_ref().into(),
                 label: label.as_str().into(),
             })
@@ -1716,6 +1983,17 @@ impl App {
         };
         match (target, id) {
             (_, "") => {}
+            (Target::Sort, name) => {
+                let Some((order, _)) = Order::ALL.iter().find(|(_, n)| *n == name) else {
+                    return;
+                };
+                self.settings.order = *order;
+                self.settings.save(&self.settings_file);
+                self.send(Cmd::Order(*order));
+                if *order == Order::Own {
+                    self.notice("Drag playlists to where you want them");
+                }
+            }
             (Target::Track(t, r), "add") => {
                 let mut menu = vec![("new".to_string(), "New playlist…".to_string())];
                 menu.extend(
@@ -1729,9 +2007,7 @@ impl App {
             }
             (Target::Track(t, r), "new") => {
                 self.menu_for = Some(Target::Track(t, r));
-                if let Some(ui) = self.ui() {
-                    ui.set_naming(true);
-                }
+                self.name_playlist(None);
             }
             (Target::Track(t, _), playlist) if playlist.starts_with("spotify:playlist:") => {
                 self.send(Cmd::AddTo {
@@ -1754,6 +2030,16 @@ impl App {
                         });
                     }
                 }
+                "top" | "bottom" => {
+                    let tracks = self.page.as_ref().map_or(&[][..], |p| &p.tracks);
+                    let at = tracks
+                        .iter()
+                        .position(|o| o.as_ref().is_some_and(|o| o.uid == t.uid));
+                    let to = if id == "top" { 0 } else { tracks.len() };
+                    if let Some(at) = at {
+                        self.moved("page", at, to);
+                    }
+                }
                 "radio" => self.send(Cmd::Radio(t.uri)),
                 "artist" => self.open_uri(&t.artist_uri),
                 "album" => self.open_uri(&t.album_uri),
@@ -1767,6 +2053,10 @@ impl App {
                     uri: c.uri,
                     on: id == "keep",
                 }),
+                "edit" => {
+                    self.name_playlist(Some(&c));
+                    self.menu_for = Some(Target::Card(c));
+                }
                 "delete" => {
                     // Not undone easily: ask once more, in the same place
                     self.show_menu(vec![
@@ -1850,11 +2140,14 @@ impl App {
                 self.saved.clear();
                 self.queue.clear();
                 self.now = Playback::default();
+                self.jam = None;
+                self.friends = Err("Loading…".into());
                 self.pictures.clear();
                 self.show_stage(why);
                 self.show_library();
                 self.show_queue();
                 self.show_playback();
+                self.show_people();
                 self.show_page();
                 if self.window.is_none() {
                     self.show();
@@ -1869,6 +2162,7 @@ impl App {
             Event::SignedIn => {
                 self.stage = 3;
                 self.show_stage(None);
+                self.watch_friends();
                 let shown = self.page.as_ref().is_some_and(|p| p.place == self.place);
                 if !shown && self.window.is_some() {
                     self.load();
@@ -1917,7 +2211,22 @@ impl App {
                     self.show_lyrics();
                 }
             }
-            Event::Friends(found) => self.show_friends(found),
+            Event::Friends(found) => {
+                // What was there is better than an error
+                if found.is_ok() || self.friends.is_err() {
+                    self.friends = found;
+                }
+                self.show_people();
+            }
+            Event::Jam(jam) => {
+                self.jam_busy = false;
+                self.jam = jam;
+                self.show_people();
+            }
+            Event::Invitation(link) => {
+                self.copy(&link);
+                self.notice("Link copied. Whoever opens it can join.");
+            }
             Event::Changed(uri) => {
                 if let Some(uri) = uri.strip_prefix("open:") {
                     self.go(Place::Uri(uri.into()));
@@ -1950,35 +2259,6 @@ impl App {
         }
     }
 
-    fn show_friends(&self, found: Result<Vec<crate::model::Friend>, String>) {
-        let Some(ui) = self.ui() else { return };
-        let note = match &found {
-            Ok(f) if f.is_empty() => {
-                "Nobody to show. Friends appear here when they share their listening activity."
-            }
-            Ok(_) => "",
-            Err(e) => e,
-        };
-        ui.set_friends_note(note.into());
-        let now = now_ms();
-        let all: Vec<FriendData> = found
-            .unwrap_or_default()
-            .iter()
-            .map(|f| FriendData {
-                name: f.name.as_ref().into(),
-                track: f.track.as_ref().into(),
-                uri: f.track_uri.as_ref().into(),
-                time: match now.saturating_sub(f.at_ms) / 60_000 {
-                    0..5 => "now".into(),
-                    m @ 5..60 => slint::format!("{m} min"),
-                    m @ 60..1440 => slint::format!("{} hr", m / 60),
-                    m => slint::format!("{} d", m / 1440),
-                },
-            })
-            .collect();
-        ui.set_friends(ModelRc::new(VecModel::from(all)));
-    }
-
     fn pictured(&mut self, key: Key, pixels: Option<crate::images::Pixels>) {
         self.pictures.pending.remove(&key);
         if self.window.is_none() {
@@ -2006,6 +2286,9 @@ impl App {
         self.fill_page(true);
         self.fill_library(true);
         self.fill_queue(true);
+        if self.panel == "friends" {
+            self.show_people();
+        }
     }
 
     fn playback(&mut self, now: Playback) {
@@ -2079,10 +2362,19 @@ fn looks_like_key(text: &str) -> bool {
         && !text.starts_with("www.")
 }
 
+fn person(uri: &str) -> bool {
+    uri.starts_with("spotify:artist:") || uri.starts_with("spotify:user:")
+}
+
+/// Whether the user's own order of playlists includes it.
+fn arranged(c: &Card) -> bool {
+    c.uri.starts_with("spotify:playlist:") || &*c.uri == LIKED
+}
+
 fn glyph(c: &Card) -> i32 {
     match &*c.uri {
         LIKED => 1,
-        u if u.starts_with("spotify:artist:") || u.starts_with("spotify:user:") => 2,
+        u if person(u) => 2,
         u if u.starts_with("spotify:page:") || u.starts_with("spotify:genre:") => 3,
         _ => 0,
     }

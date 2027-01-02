@@ -11,7 +11,10 @@ use std::{
 use futures_util::StreamExt;
 use http::Method;
 use librespot_core::{
-    Session, SessionConfig, authentication::Credentials, cache::Cache, dealer::protocol::Message,
+    Session, SessionConfig,
+    authentication::Credentials,
+    cache::Cache,
+    dealer::protocol::{Message, PayloadValue},
 };
 use librespot_protocol::connect::{Cluster, ClusterUpdate};
 use serde_json::{Value, json};
@@ -20,8 +23,8 @@ use tokio::sync::mpsc;
 use crate::{
     api::{Api, Result},
     images,
-    model::{self, Card, Friend, Hero, Lyrics, Shelf, Track, TrackPage},
-    settings::Settings,
+    model::{self, Card, Friend, Hero, Jam, Lyrics, Shelf, Track, TrackPage},
+    settings::{Order, Settings},
     soloist::{self, Said, Setup, Soloist},
 };
 
@@ -142,8 +145,40 @@ pub enum Cmd {
         track: Option<Box<str>>,
     },
     Delete(Box<str>),
+    Rename {
+        playlist: Box<str>,
+        name: Box<str>,
+        about: Box<str>,
+    },
+    /// Puts a song of a playlist before another, or at the end.
+    Move {
+        playlist: Box<str>,
+        uid: Box<str>,
+        before: Option<Box<str>>,
+        /// The page has it in its new place already.
+        shown: bool,
+    },
+    /// The same for a playlist in the library.
+    Arrange {
+        playlist: Box<str>,
+        before: Option<Box<str>>,
+    },
+    Order(Order),
     Lyrics(Box<str>),
     Friends,
+    /// Opens the user's own profile.
+    Me,
+    StartJam,
+    JoinJam {
+        link: Box<str>,
+        /// To hear it here, and not from the host's speaker.
+        here: bool,
+    },
+    /// Ends it for everyone when the user started it.
+    LeaveJam,
+    Invite,
+    Uninvite(Box<str>),
+    QueueOnly(bool),
     Settings(Settings),
     /// Has the DJ play something else.
     Jump,
@@ -172,6 +207,9 @@ pub enum Event {
     Saved(Vec<(Box<str>, bool)>),
     Lyrics(Box<str>, Option<Lyrics>),
     Friends(Result<Vec<Friend>>),
+    Jam(Option<Jam>),
+    /// A link for others to join the Jam with.
+    Invitation(String),
     /// A playlist changed: show it anew.
     Changed(Box<str>),
     Notice(String),
@@ -213,6 +251,7 @@ struct Shared {
     session: Session,
     api: Api,
     images: PathBuf,
+    order: std::sync::Mutex<Order>,
     emit: Emit,
 }
 
@@ -494,6 +533,13 @@ async fn connected(
                 .cloned()
                 .ok_or_else(|| librespot_core::Error::invalid_argument("no connection ID"))
         })?;
+    let mut jams = session
+        .dealer()
+        .listen_for("social-connect/v2/session_update", |m| match m.payload {
+            PayloadValue::Json(text) => Ok(serde_json::from_str::<Value>(&text)?),
+            PayloadValue::Raw(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            PayloadValue::Empty => Ok(Value::Null),
+        })?;
     let connect = async {
         session.connect(login, true).await?;
         session.dealer().start().await
@@ -506,6 +552,7 @@ async fn connected(
         session: session.clone(),
         api: Api::new(dirs.data.join("queries.json")),
         images: dirs.cache.join("images"),
+        order: settings.order.into(),
         emit: emit.clone(),
     });
     emit(Event::SignedIn);
@@ -521,6 +568,8 @@ async fn connected(
         queue: vec![],
         liked: "".into(),
         resolved: mpsc::unbounded_channel(),
+        jam: None,
+        jams: mpsc::unbounded_channel(),
     };
     state.now.playing = false;
     state.now.remote = None;
@@ -540,6 +589,7 @@ async fn connected(
                 Some(Ok(id)) => {
                     session.set_connection_id(&id);
                     // What plays elsewhere is only told when it changes; ask once
+                    state.find_jam();
                     let (of, tx) = (shared.clone(), first_tx.clone());
                     tokio::spawn(async move {
                         if let Some(cluster) = current_cluster(&of).await {
@@ -557,6 +607,12 @@ async fn connected(
                 Some(Err(e)) => log::warn!("cluster update: {e}"),
                 None => break End::Lost,
             },
+            news = jams.next() => match news {
+                Some(Ok(news)) => state.jam_news(&news),
+                Some(Err(e)) => log::warn!("jam: {e}"),
+                None => break End::Lost,
+            },
+            Some(jam) = state.jams.1.recv() => state.in_jam(jam),
             Some(cluster) = first.recv() => state.cluster(&cluster, player),
             Some(track) = state.resolved.1.recv() => state.track_resolved(track),
             Some(said) = player.said.1.recv() => match said {
@@ -658,6 +714,11 @@ struct State {
     /// Spotify plays the liked songs from a hidden playlist, each user's own.
     liked: Box<str>,
     resolved: (mpsc::UnboundedSender<Track>, mpsc::UnboundedReceiver<Track>),
+    jam: Option<Jam>,
+    jams: (
+        mpsc::UnboundedSender<Option<Jam>>,
+        mpsc::UnboundedReceiver<Option<Jam>>,
+    ),
 }
 
 fn now_ms() -> i64 {
@@ -930,7 +991,122 @@ impl State {
         });
     }
 
-    /// A command to the other device that plays. `false` when there is none.
+    // ---- Jam ----
+
+    fn in_jam(&mut self, jam: Option<Jam>) {
+        if let (Some(new), Some(old)) = (&jam, &self.jam) {
+            if new.older_than(old) {
+                return;
+            }
+            if new.id == old.id {
+                let came = new
+                    .people
+                    .iter()
+                    .find(|p| !p.me && !old.people.iter().any(|o| o.id == p.id));
+                if let Some(p) = came {
+                    (self.shared.emit)(Event::Notice(format!("{} joined the Jam", p.name)));
+                }
+            }
+        }
+        self.jam = jam;
+        (self.shared.emit)(Event::Jam(self.jam.clone()));
+    }
+
+    fn jam_news(&mut self, news: &Value) {
+        let (jam, reason) = (
+            &news["session"],
+            news["reason"].as_str().unwrap_or_default(),
+        );
+        log::info!("jam: {reason}");
+        let over = match reason {
+            "SESSION_DELETED" => "The Jam has ended",
+            "YOU_LEFT" => "",
+            "YOU_WERE_KICKED" => "The host removed you from the Jam",
+            "YOU_WERE_REMOVED_UNSUPPORTED_CONTENT" => {
+                "You left the Jam: it plays something Spotify doesn't offer you"
+            }
+            _ => {
+                if let Some(jam) = model::jam(jam) {
+                    self.in_jam(Some(jam));
+                }
+                return;
+            }
+        };
+        let Some(was) = &self.jam else { return };
+        if jam["session_id"] != *was.id {
+            return;
+        }
+        if !was.hosting && !over.is_empty() {
+            (self.shared.emit)(Event::Notice(over.into()));
+        }
+        self.in_jam(None);
+    }
+
+    /// Looks up the Jam the user is in, which another of their devices may have started.
+    fn find_jam(&self) {
+        let (shared, tx) = (self.shared.clone(), self.jams.0.clone());
+        tokio::spawn(async move {
+            let path = "/social-connect/v2/sessions/current";
+            match shared
+                .api
+                .find(&shared.session, Method::GET, path, None)
+                .await
+            {
+                Ok(found) => {
+                    let _ = tx.send(found.as_ref().and_then(model::jam));
+                }
+                Err(e) => log::warn!("jam: {e}"),
+            }
+        });
+    }
+
+    /// Changes the Jam; Spotify answers with what it is then.
+    fn change_jam(&self, method: Method, path: String) {
+        let tx = self.jams.0.clone();
+        self.spawn(|s| async move {
+            let body = (method != Method::DELETE).then(|| json!({}));
+            let now = s.api.find(&s.session, method, &path, body).await?;
+            if let Some(jam) = now.as_ref().and_then(model::jam) {
+                let _ = tx.send(Some(jam));
+            }
+            Ok(())
+        });
+    }
+
+    /// Has the Jam do something, for everyone in it. `false` outside of one.
+    fn relay(&self, player: &Player, command: &Value) -> bool {
+        let Some(jam) = self.jam.as_ref().filter(|j| j.relayed) else {
+            return false;
+        };
+        let what = command["endpoint"].as_str().unwrap_or_default();
+        if jam.queue_only && !jam.hosting && !["add_to_queue", "pause", "resume"].contains(&what) {
+            (self.shared.emit)(Event::Notice(
+                "Only the host can change what plays. You can add songs to the queue.".into(),
+            ));
+            return true;
+        }
+        let from = player
+            .id
+            .as_deref()
+            .unwrap_or(self.shared.session.device_id());
+        let path = format!(
+            "/social-connect/v2/sessions/{}/commands/from/{from}",
+            jam.id
+        );
+        let (body, tx) = (json!({ "command": command }), self.jams.0.clone());
+        self.spawn(|s| async move {
+            let done = s
+                .api
+                .find(&s.session, Method::POST, &path, Some(body))
+                .await?;
+            if done.is_none() {
+                let _ = tx.send(None);
+            }
+            Ok(())
+        });
+        true
+    }
+
     /// Asks a device by way of Spotify, like Spotify's own apps do.
     fn ask(&self, to: &str, command: Value) {
         let to = to.to_string();
@@ -953,6 +1129,9 @@ impl State {
 
     /// Starts something, on the device in use or else here.
     fn play(&self, player: &Player, command: Value) {
+        if self.relay(player, &command) {
+            return;
+        }
         if let Some(to) = &self.device {
             self.ask(to, command);
         } else if let (Some(running), Some(id), Setup::Ready) =
@@ -969,6 +1148,9 @@ impl State {
 
     /// Tells the device in use: its name for the command, or the player's and its fields.
     fn tell(&self, player: &Player, remote: Value, here: &str, fields: Value) {
+        if self.relay(player, &remote) {
+            return;
+        }
         if let Some(to) = &self.device {
             self.ask(to, remote);
         } else if let (Some(running), Setup::Ready) = (&player.running, &player.setup) {
@@ -1098,7 +1280,7 @@ impl State {
                 }
             }
             Cmd::Queue(uri) => {
-                if self.device.is_none() && !self.local {
+                if self.device.is_none() && !self.local && self.jam.is_none() {
                     return self.command(
                         Cmd::Play {
                             context: uri,
@@ -1174,6 +1356,10 @@ impl State {
                 };
                 let result = if uri.starts_with("spotify:playlist:") {
                     follow(&s, &uri, on).await
+                } else if let Some(name) = uri.strip_prefix("spotify:user:") {
+                    let op = if on { "followUsers" } else { "unfollowUsers" };
+                    let variables = json!({ "usernames": [name] });
+                    s.api.query(&s.session, op, variables).await.map(drop)
                 } else {
                     s.api.query(&s.session, op, variables).await.map(drop)
                 };
@@ -1182,7 +1368,8 @@ impl State {
                     (s.emit)(Event::Saved(vec![(uri, !on)]));
                     return Err(e);
                 }
-                if !uri.starts_with("spotify:track:") && !uri.starts_with("spotify:episode:") {
+                let elsewhere = ["spotify:track:", "spotify:episode:", "spotify:user:"];
+                if !elsewhere.iter().any(|kind| uri.starts_with(kind)) {
                     library(&s).await;
                 }
                 Ok(())
@@ -1228,6 +1415,152 @@ impl State {
                 library(&s).await;
                 Ok(())
             }),
+            Cmd::Rename {
+                playlist,
+                name,
+                about,
+            } => self.spawn(|s| async move {
+                let mut values = json!({ "name": name });
+                let mut none = vec![];
+                if about.is_empty() {
+                    none.push("LIST_DESCRIPTION");
+                } else {
+                    values["description"] = json!(about);
+                }
+                let op = json!({
+                    "kind": "UPDATE_LIST_ATTRIBUTES",
+                    "updateListAttributes": { "newAttributes": { "values": values, "noValue": none } },
+                });
+                let id = playlist.rsplit(':').next().unwrap_or_default();
+                change(&s, &format!("playlist/{id}"), op).await?;
+                library(&s).await;
+                (s.emit)(Event::Changed(playlist));
+                Ok(())
+            }),
+            Cmd::Move {
+                playlist,
+                uid,
+                before,
+                shown,
+            } => self.spawn(|s| async move {
+                let to = match before {
+                    Some(uid) => json!({ "moveType": "BEFORE_UID", "fromUid": uid }),
+                    None => json!({ "moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null }),
+                };
+                let variables = json!({ "playlistUri": playlist, "uids": [uid], "newPosition": to });
+                let done = s
+                    .api
+                    .query(&s.session, "moveItemsInPlaylist", variables)
+                    .await;
+                if done.is_err() || !shown {
+                    (s.emit)(Event::Changed(playlist));
+                }
+                done.map(drop)
+            }),
+            Cmd::Arrange { playlist, before } => self.spawn(|s| async move {
+                let mut mov = json!({ "items": [{ "uri": playlist }] });
+                match before {
+                    Some(uri) => mov["addBeforeItem"] = json!({ "uri": uri }),
+                    None => mov["addLast"] = true.into(),
+                }
+                let done = change_library(&s, json!({ "kind": "MOV", "mov": mov })).await;
+                if done.is_err() {
+                    library(&s).await;
+                }
+                done
+            }),
+            Cmd::Order(order) => {
+                *self.shared.order.lock().unwrap() = order;
+                let shared = self.shared.clone();
+                tokio::spawn(async move { library(&shared).await });
+            }
+            Cmd::Me => (self.shared.emit)(Event::Changed(
+                format!("open:spotify:user:{}", self.shared.session.username()).into(),
+            )),
+            Cmd::StartJam => {
+                let (Some(id), Setup::Ready) = (&player.id, &player.setup) else {
+                    (self.shared.emit)(Event::Jam(None));
+                    return (self.shared.emit)(Event::NeedsPlayer);
+                };
+                let host = self.device.as_ref().unwrap_or(id);
+                let path = format!(
+                    "/social-connect/v2/sessions/current_or_new?activate=true&type=REMOTE&local_device_id={host}"
+                );
+                let tx = self.jams.0.clone();
+                self.spawn(|s| async move {
+                    let made = s.api.service(&s.session, Method::GET, &path, None).await;
+                    let jam = made.as_ref().ok().and_then(model::jam);
+                    let none = jam.is_none();
+                    let _ = tx.send(jam);
+                    match made {
+                        Err(e) => Err(e),
+                        Ok(_) if none => Err("Spotify started no Jam.".into()),
+                        Ok(_) => Ok(()),
+                    }
+                });
+            }
+            Cmd::JoinJam { link, here } => {
+                let (Some(id), Setup::Ready) = (player.id.clone(), &player.setup) else {
+                    return (self.shared.emit)(Event::NeedsPlayer);
+                };
+                let tx = self.jams.0.clone();
+                self.spawn(|s| async move {
+                    let token = invitation(&link).await?;
+                    let body = json!({
+                        "join_token": token,
+                        "join_type": "deeplinking",
+                        "playback_control": if here { "LISTEN_AND_CONTROL" } else { "CONTROL" },
+                        "local_device_id": id,
+                        "join_attempt_id": attempt(),
+                        "permission_mode": "FULL",
+                    });
+                    let path = "/social-connect/v3/sessions/join";
+                    let joined = s
+                        .api
+                        .find(&s.session, Method::POST, path, Some(body))
+                        .await?;
+                    let jam = joined
+                        .as_ref()
+                        .and_then(model::jam)
+                        .ok_or("This Jam is over, or the link is wrong.")?;
+                    (s.emit)(Event::Notice(format!("Joined {}", jam.title())));
+                    let _ = tx.send(Some(jam));
+                    Ok(())
+                });
+            }
+            Cmd::LeaveJam => {
+                let Some(jam) = self.jam.clone() else { return };
+                let path = format!("/social-connect/v3/sessions/{}", jam.id);
+                if jam.hosting {
+                    self.change_jam(Method::DELETE, path);
+                } else {
+                    self.change_jam(Method::POST, format!("{path}/leave"));
+                }
+                self.in_jam(None);
+            }
+            Cmd::Uninvite(member) => {
+                if let Some(jam) = &self.jam {
+                    let path = format!("/social-connect/v3/sessions/{}/member/{member}/kick", jam.id);
+                    self.change_jam(Method::POST, path);
+                }
+            }
+            Cmd::QueueOnly(on) => {
+                let on = if on { "enabled" } else { "disabled" };
+                self.change_jam(
+                    Method::PUT,
+                    format!("/social-connect/v2/sessions/current/queue_only_mode/{on}"),
+                );
+            }
+            Cmd::Invite => {
+                let Some(token) = self.jam.as_ref().map(|j| j.token.clone()) else {
+                    return;
+                };
+                let shared = self.shared.clone();
+                tokio::spawn(async move {
+                    let link = invite(&shared, &token).await;
+                    (shared.emit)(Event::Invitation(link));
+                });
+            }
             Cmd::Lyrics(uri) => {
                 let shared = self.shared.clone();
                 tokio::spawn(async move {
@@ -1385,30 +1718,52 @@ async fn describe(s: &Shared, uris: &[String]) -> Result<Vec<Track>> {
 }
 
 async fn library(s: &Shared) {
+    let order = *s.order.lock().unwrap();
+    let all = match order {
+        Order::Recent => listed(s, json!([]), "Recents").await,
+        Order::Added => listed(s, json!([]), "Recently Added").await,
+        Order::Name => listed(s, json!([]), "Alphabetical").await,
+        // Spotify has this order for playlists alone: the rest comes after
+        Order::Own => {
+            match tokio::try_join!(
+                listed(s, json!(["Playlists"]), "Custom Order"),
+                listed(s, json!([]), "Recents")
+            ) {
+                Ok((mut all, rest)) => {
+                    let more = rest
+                        .into_iter()
+                        .filter(|c| !all.iter().any(|a| a.uri == c.uri))
+                        .collect::<Vec<_>>();
+                    all.extend(more);
+                    Ok(all)
+                }
+                Err(e) => Err(e),
+            }
+        }
+    };
+    (s.emit)(match all {
+        Ok(all) => Event::Library(all),
+        Err(e) => Event::Notice(e),
+    });
+}
+
+async fn listed(s: &Shared, filters: Value, order: &str) -> Result<Vec<Card>> {
     let mut all = vec![];
     loop {
         let variables = json!({
-            "filters": [], "order": "Recents", "textFilter": null,
+            "filters": filters, "order": order, "textFilter": null,
             "features": ["LIKED_SONGS", "YOUR_EPISODES_V2"],
             "limit": 200, "offset": all.len(), "flatten": true,
             "expandedFolders": [], "folderUri": null, "includeFoldersWhenFlattening": false,
         });
-        match s.api.query(&s.session, "libraryV3", variables).await {
-            Ok(data) => {
-                let page = model::library(&data);
-                let done = page.len() < 150 || all.len() > 3000;
-                all.extend(page);
-                if done {
-                    break;
-                }
-            }
-            Err(e) => {
-                (s.emit)(Event::Notice(e));
-                return;
-            }
+        let data = s.api.query(&s.session, "libraryV3", variables).await?;
+        let page = model::library(&data);
+        let done = page.len() < 150 || all.len() > 3000;
+        all.extend(page);
+        if done {
+            return Ok(all);
         }
     }
-    (s.emit)(Event::Library(all));
 }
 
 async fn add_to(s: &Shared, playlist: &str, uri: &str) -> Result<()> {
@@ -1432,16 +1787,69 @@ async fn follow(s: &Shared, uri: &str, on: bool) -> Result<()> {
     } else {
         json!({ "kind": "REM", "rem": { "items": [{ "uri": uri }], "itemsAsKey": true } })
     };
+    change_library(s, op).await
+}
+
+async fn change_library(s: &Shared, op: Value) -> Result<()> {
+    change(s, &format!("user/{}/rootlist", s.session.username()), op).await
+}
+
+async fn change(s: &Shared, list: &str, op: Value) -> Result<()> {
     let changes =
         json!({ "deltas": [{ "ops": [op], "info": { "source": { "client": "WEBPLAYER" } } }] });
-    let path = format!(
-        "/playlist/v2/user/{}/rootlist/changes",
-        s.session.username()
-    );
+    let path = format!("/playlist/v2/{list}/changes");
     s.api
         .service(&s.session, Method::POST, &path, Some(changes))
         .await
         .map(drop)
+}
+
+/// A new ID for each try to join a Jam.
+fn attempt() -> String {
+    librespot_core::SessionConfig::default().device_id
+}
+
+/// The token in a link to a Jam, which a short link only leads to.
+async fn invitation(link: &str) -> Result<String> {
+    if let Some(token) = model::jam_token(link) {
+        return Ok(token.into());
+    }
+    let Some(short) = model::short_link(link) else {
+        return Err("This is no link to a Jam.".into());
+    };
+    let page = tokio::task::spawn_blocking(move || crate::web::get(&short, "Mozilla/5.0"))
+        .await
+        .map_err(|e| e.to_string())??;
+    model::jam_token(&String::from_utf8_lossy(&page))
+        .map(Into::into)
+        .ok_or("This is no link to a Jam.".into())
+}
+
+/// The link Spotify's apps share, or else the plain one.
+async fn invite(s: &Shared, token: &str) -> String {
+    let body = json!({
+        "spotify_uri": format!("spotify:socialsession:{token}"),
+        "custom_data": [
+            { "key": "ssp", "value": "1" },
+            { "key": "app_destination", "value": "socialsession" },
+        ],
+        "link_preview": {
+            "title": "Join my Jam on Spotify",
+            "image_url": format!("https://shareables.scdn.co/publish/socialsession/{token}"),
+        },
+        "utm_parameters": { "utm_medium": "share-link", "utm_source": "share-options-sheet" },
+    });
+    let path = "/url-dispenser/v1/generate-url";
+    let made = s
+        .api
+        .service(&s.session, Method::POST, path, Some(body))
+        .await
+        .inspect_err(|e| log::warn!("short link: {e}"))
+        .unwrap_or_default();
+    match made["shareable_url"].as_str() {
+        Some(link) => link.into(),
+        None => format!("https://open.spotify.com/socialsession/{token}"),
+    }
 }
 
 const FROM_WEB: &str = "INTEGRATION_WEB_PLAYER";
@@ -1557,6 +1965,27 @@ async fn open(s: &Shared, place: &Place) -> Result<Content> {
                     let (show, page) = tokio::join!(show, more(s, place, 0));
                     c.hero = Some(model::show(&show?).ok_or_else(gone)?);
                     c.tracks = Some(page?);
+                }
+                "user" => {
+                    let name = uri.trim_start_matches("spotify:user:");
+                    let at = |rest: &str| format!("/user-profile-view/v3/profile/{name}{rest}");
+                    let get = |path: String| async move {
+                        s.api.find(&s.session, Method::GET, &path, None).await
+                    };
+                    let (about, following, followers) = tokio::join!(
+                        get(at("?playlist_limit=60&artist_limit=20")),
+                        get(at("/following")),
+                        get(at("/followers")),
+                    );
+                    // Who follows whom may be private
+                    let or_none = |v: Result<Option<Value>>| v.ok().flatten().unwrap_or_default();
+                    let (hero, shelves) = model::profile(
+                        &about?.ok_or_else(gone)?,
+                        &or_none(following),
+                        &or_none(followers),
+                    )
+                    .ok_or_else(gone)?;
+                    (c.hero, c.shelves) = (Some(hero), shelves);
                 }
                 "section" => {
                     let data = q("homeSection", home_variables(uri, 40)).await?;

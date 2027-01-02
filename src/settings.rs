@@ -4,6 +4,25 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// How the library is sorted.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Order {
+    Recent,
+    Added,
+    Name,
+    /// Playlists as the user arranged them.
+    Own,
+}
+
+impl Order {
+    pub const ALL: [(Self, &str); 4] = [
+        (Self::Recent, "Recently played"),
+        (Self::Added, "Recently added"),
+        (Self::Name, "A to Z"),
+        (Self::Own, "Your own order"),
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -17,6 +36,7 @@ pub struct Settings {
     pub device_id: String,
     pub width: f32,
     pub height: f32,
+    pub order: Order,
     /// Fetch new versions of Sotto by itself.
     pub updates: bool,
     /// Where the window was, in pixels of the screens.
@@ -34,6 +54,7 @@ impl Default for Settings {
             device_id: String::new(),
             width: 1120.0,
             height: 740.0,
+            order: Order::Recent,
             updates: true,
             place: None,
         }

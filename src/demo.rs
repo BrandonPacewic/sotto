@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use crate::{
     engine::{Cmd, Content, Dirs, Emit, Event, LIKED, Place, Playback},
     images::{self, Key, Pixels},
-    model::{Card, Hero, Lyrics, Shelf, Track, TrackPage},
+    model::{self, Card, Friend, Hero, Lyrics, Shelf, Track, TrackPage},
     settings::Settings,
     soloist::Setup,
 };
@@ -80,6 +80,7 @@ pub fn spawn(
             at: Some(Instant::now()),
             ..Default::default()
         };
+        let mut queue_only = false;
         emit(Event::SignedIn);
         emit(Event::Player(Setup::Ready));
         emit(Event::Library(library()));
@@ -109,6 +110,18 @@ pub fn spawn(
                     };
                     emit(Event::Lyrics(uri, Some(lyrics)));
                 }
+                Cmd::Friends => emit(Event::Friends(Ok(friends()))),
+                Cmd::StartJam | Cmd::JoinJam { .. } | Cmd::QueueOnly(_) => {
+                    if let Cmd::QueueOnly(on) = cmd {
+                        queue_only = on;
+                    }
+                    let hosting = !matches!(cmd, Cmd::JoinJam { .. });
+                    emit(Event::Jam(model::jam(&jam(hosting, queue_only))));
+                }
+                Cmd::LeaveJam => emit(Event::Jam(None)),
+                Cmd::Invite => emit(Event::Invitation("https://spotify.link/demo".into())),
+                Cmd::Order(_) => emit(Event::Library(library())),
+                Cmd::Me => emit(Event::Changed("open:spotify:user:demo".into())),
                 Cmd::Toggle => {
                     now.position_ms = now.position();
                     now.at = Some(Instant::now());
@@ -120,6 +133,37 @@ pub fn spawn(
         }
     });
     (tx, thread)
+}
+
+fn friends() -> Vec<Friend> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    [("Ines", 3, 0), ("Tobias Lund", 5, 24), ("Kemi A.", 8, 190)]
+        .map(|(name, i, minutes)| Friend {
+            uri: format!("spotify:user:{}", name.len()).into(),
+            name: name.into(),
+            track: format!("{}  ·  {}", SONGS[i].0, SONGS[i].1).into(),
+            track_uri: song(i).uri,
+            image: format!("demo:{}", i + 40).into(),
+            at_ms: now - minutes * 60_000,
+        })
+        .into()
+}
+
+fn jam(hosting: bool, queue_only: bool) -> serde_json::Value {
+    let member = |id: u32, name: &str| {
+        serde_json::json!({
+            "id": id.to_string(), "username": format!("demo{id}"), "display_name": name,
+            "image_url": format!("demo:{}", id + 50),
+            "is_current_user": (id == 0) == hosting && id < 2,
+        })
+    };
+    serde_json::json!({
+        "session_id": "demo", "session_owner_id": "0", "is_session_owner": hosting,
+        "queue_only_mode": queue_only,
+        "session_members": [member(0, "Ines"), member(1, "Tobias Lund"), member(2, "Kemi A.")],
+    })
 }
 
 fn uri(i: usize) -> String {
@@ -139,6 +183,7 @@ fn card(i: usize) -> Card {
         title: LISTS[i].0.into(),
         sub: LISTS[i].1.into(),
         image: format!("demo:{i}").into(),
+        editable: uri(i).contains(":playlist:"),
         ..Default::default()
     }
 }
@@ -160,6 +205,7 @@ fn song(i: usize) -> Track {
     let cover = SONGS.iter().position(|s| s.2 == album).unwrap_or(0) + 20;
     Track {
         uri: format!("spotify:track:demo{i}").into(),
+        uid: i.to_string().into(),
         name: name.into(),
         by: by.into(),
         album: album.into(),
@@ -173,20 +219,38 @@ fn song(i: usize) -> Track {
 
 fn open(place: &Place) -> Content {
     match place {
+        Place::Uri(uri) if uri.starts_with("spotify:user:") => Content {
+            hero: Some(Hero {
+                uri: uri.clone(),
+                kind: "Profile".into(),
+                title: "Ines".into(),
+                sub: "27 followers  ·  8 following".into(),
+                image: "demo:43".into(),
+                color: 0x50_9bf5,
+                ..Default::default()
+            }),
+            shelves: vec![Shelf {
+                title: "Public playlists".into(),
+                cards: [0, 1, 4, 7].map(card).into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
         Place::Uri(uri) => {
             let i = (0..LISTS.len())
                 .find(|i| *self::uri(*i) == **uri)
                 .unwrap_or(0);
-            let tracks: Vec<Track> = (0..SONGS.len()).map(song).collect();
+            let tracks: Vec<Track> = (0..SONGS.len() * 4).map(song).collect();
             Content {
                 hero: Some(Hero {
                     uri: uri.clone(),
                     kind: "Playlist".into(),
                     title: LISTS[i].0.into(),
-                    sub: "you · 10 songs, 40 min".into(),
+                    sub: "you · 40 songs, 2 hr 41 min".into(),
                     image: format!("demo:{i}").into(),
                     color: 0x3b2a58,
                     owned: true,
+                    editable: true,
                     ..Default::default()
                 }),
                 tracks: Some(TrackPage {

@@ -181,6 +181,31 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
+        self.ask(session, method, path, body).await.map_err(text)
+    }
+
+    /// The same, with `None` for what Spotify doesn't have.
+    pub async fn find(
+        &self,
+        session: &Session,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Option<Value>> {
+        match self.ask(session, method, path, body).await {
+            Ok(found) => Ok(Some(found)),
+            Err(e) if e.kind == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(text(e)),
+        }
+    }
+
+    async fn ask(
+        &self,
+        session: &Session,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Error> {
         let mut headers = HeaderMap::new();
         let json = HeaderValue::from_static("application/json");
         headers.insert(header::ACCEPT, json.clone());
@@ -194,8 +219,7 @@ impl Api {
                 Some(headers),
                 body.as_deref().map(str::as_bytes),
             )
-            .await
-            .map_err(text)?;
+            .await?;
         Ok(serde_json::from_slice(&answer).unwrap_or(Value::Null))
     }
 

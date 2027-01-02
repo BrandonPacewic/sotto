@@ -14,9 +14,10 @@ no CPU when idle. Music plays through [Soloist](https://developer.spotify.com/do
 Spotify's own player without an interface.
 
 - Home, search, library, playlists, albums, artists and podcasts
-- Queue, radio, synced lyrics, media keys and friend activity
+- Queue, radio, synced lyrics and media keys
+- Jams, people's profiles and friend activity
 - Spotify's DJ
-- Creating and editing playlists
+- Creating, editing and reordering playlists
 - Playing on, and controlling, your other devices
 
 It needs Spotify Premium, and is not made or endorsed by Spotify.

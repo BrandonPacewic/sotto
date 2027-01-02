@@ -1,5 +1,5 @@
 import { Icons } from "icons.slint";
-import { Theme, CardData, RowData, MenuEntry, Label, Icon, IconButton, Button, Chip, Cover, Slider, Toggle, Field, Slots } from "parts.slint";
+import { Theme, CardData, RowData, MenuEntry, Label, Icon, IconButton, Button, Chip, Cover, Slider, Toggle, Field, Slots, Drag } from "parts.slint";
 
 export struct HeroData {
     uri: string,
@@ -27,9 +27,22 @@ export struct DeviceData {
 
 export struct FriendData {
     name: string,
+    user: string,
+    img: image,
+    has-img: bool,
     track: string,
     uri: string,
     time: string,
+}
+
+export struct PersonData {
+    id: string,
+    user: string,
+    name: string,
+    tag: string,
+    img: image,
+    has-img: bool,
+    removable: bool,
 }
 
 export global App {
@@ -47,6 +60,10 @@ export global App {
     in property <[RowData]> library;
     in property <length> library-total;
     in property <int> filter;
+    // how many songs of the page, and entries of the library, can be dragged; the songs start at:
+    in property <int> movable;
+    in property <length> movable-y;
+    in property <int> arrangeable;
     // player
     in property <string> track;
     in property <string> track-uri;
@@ -85,6 +102,11 @@ export global App {
     in property <[DeviceData]> devices;
     in property <[FriendData]> friends;
     in property <string> friends-note;
+    in property <string> jam; // its title, or nothing outside of one
+    in property <bool> jam-hosting;
+    in property <bool> jam-queue-only;
+    in property <bool> jam-busy;
+    in property <[PersonData]> jam-people;
     // around it all
     in property <int> stage; // 0 starting, 1 signed out, 2 connecting, 3 signed in, 4 offline
     in property <string> sign-in-note;
@@ -93,6 +115,9 @@ export global App {
     in property <length> menu-x;
     in property <length> menu-y;
     in-out property <bool> naming;
+    in property <bool> renaming;
+    in property <string> old-name;
+    in property <string> old-about;
     in property <bool> mac;
     in property <bool> linux;
     // settings
@@ -113,12 +138,14 @@ export global App {
     callback open-menu(string, int, length, length);
     callback pick(string);
     callback set(string, int);
+    callback move(string, int, int);
     pure callback clock(float) -> string;
 }
 
 component TrackRow inherits Rectangle {
     in property <RowData> r;
     in property <string> list: "page";
+    in property <int> slot: -1;
     in property <bool> wide: self.width > 620px;
     background: touch.has-hover || heart.has-hover || more.has-hover ? Theme.raised : transparent;
     border-radius: 6px;
@@ -132,7 +159,25 @@ component TrackRow inherits Rectangle {
         double-clicked => {
             App.act("play-row", root.list, r.index);
         }
+        moved => {
+            if (self.pressed && root.list == "page" && App.movable > 0) {
+                if (Drag.list == "" && abs(self.mouse-y - self.pressed-y) > 6px) {
+                    Drag.from = r.index;
+                    Drag.slot = root.slot;
+                    Drag.title = r.title;
+                    Drag.list = "page";
+                }
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
         pointer-event(e) => {
+            if (Drag.list == "page" && e.kind == PointerEventKind.up) {
+                App.move("page", Drag.from, Drag.gap(r.y + self.mouse-y, App.movable-y, App.movable));
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                Drag.list = "";
+            }
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                 App.open-menu(root.list, r.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
@@ -400,7 +445,7 @@ component CardView inherits Rectangle {
         glyph: c.glyph;
         tint: c.tint;
     }
-    if (touch.has-hover || play.has-hover) && c.glyph != 3: Rectangle {
+    if (touch.has-hover || play.has-hover) && c.plays: Rectangle {
         x: 104px;
         y: 104px;
         width: 36px;
@@ -418,7 +463,7 @@ component CardView inherits Rectangle {
         y: 104px;
         width: 36px;
         height: 36px;
-        enabled: c.glyph != 3;
+        enabled: c.plays;
         mouse-cursor: pointer;
         clicked => {
             App.act("play", c.uri, 0);
@@ -490,21 +535,22 @@ component HeroView inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             alignment: start;
-            Button {
+            if h.kind != "Profile": Button {
                 primary: true;
                 text: h.playing && App.playing ? "Pause" : "Play";
                 clicked => {
                     App.act(h.playing ? "toggle" : "play", h.uri, 0);
                 }
             }
-            if h.kind != "Podcast": Button {
+            if h.kind != "Podcast" && h.kind != "Profile": Button {
                 text: "Shuffle";
                 clicked => {
                     App.act("shuffle-play", h.uri, 0);
                 }
             }
             if !h.owned: Button {
-                text: h.kind == "Artist" || h.kind == "Podcast" ? (h.saved ? "Following" : "Follow") : (h.saved ? "Saved" : "Save");
+                primary: h.kind == "Profile" && !h.saved;
+                text: h.kind == "Artist" || h.kind == "Podcast" || h.kind == "Profile" ? (h.saved ? "Following" : "Follow") : (h.saved ? "Saved" : "Save");
                 clicked => {
                     App.act("save-page", h.uri, 0);
                 }
@@ -675,6 +721,10 @@ component PageView inherits Rectangle {
     }
     slots := Slots {
         total: App.total;
+        dragging: Drag.list == "page";
+        drag-y: Drag.y;
+        drag-first: App.movable-y;
+        drag-count: App.movable;
         scrolled(y) => {
             App.scrolled("page", y);
         }
@@ -718,10 +768,13 @@ component PageView inherits Rectangle {
                     c: c;
                 }
             }
-            if r.kind == 4: TrackRow {
+            // The one that is dragged keeps the mouse, also where its slot shows something else
+            if r.kind == 4 || (Drag.list == "page" && Drag.slot == i): TrackRow {
                 x: 16px;
                 width: root.width - 32px;
                 r: r;
+                slot: i;
+                opacity: r.kind != 4 ? 0 : Drag.list == "page" && Drag.from == r.index ? 0.35 : 1;
             }
             if r.kind == 5: EpisodeRow {
                 x: 16px;
@@ -832,6 +885,16 @@ component Sidebar inherits Rectangle {
                 color: Theme.faint;
             }
             IconButton {
+                x: parent.width - 66px;
+                y: 10px;
+                icon: Icons.sort;
+                size: 18px;
+                name: "Sort";
+                clicked => {
+                    App.open-menu("sort", -1, self.absolute-position.x, self.absolute-position.y + 32px);
+                }
+            }
+            IconButton {
                 x: parent.width - 36px;
                 y: 10px;
                 icon: Icons.add;
@@ -859,6 +922,9 @@ component Sidebar inherits Rectangle {
         list := Slots {
             vertical-stretch: 1;
             total: App.library-total;
+            dragging: Drag.list == "library";
+            drag-y: Drag.y;
+            drag-count: App.arrangeable;
             scrolled(y) => {
                 App.scrolled("library", y);
             }
@@ -866,6 +932,7 @@ component Sidebar inherits Rectangle {
                 App.scrolled("library", -self.offset);
             }
             for r in App.library: Rectangle {
+                opacity: Drag.list == "library" && Drag.from == r.index ? 0.35 : 1;
                 y: r.y;
                 height: r.h;
                 width: list.width;
@@ -880,12 +947,31 @@ component Sidebar inherits Rectangle {
                 item := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        App.act("open", r.uri, 0);
+                        if (Drag.list == "") {
+                            App.act("open", r.uri, 0);
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && r.index < App.arrangeable) {
+                            if (Drag.list == "" && abs(self.mouse-y - self.pressed-y) > 6px) {
+                                Drag.from = r.index;
+                                Drag.title = r.title;
+                                Drag.list = "library";
+                            }
+                            Drag.x = self.absolute-position.x + self.mouse-x;
+                            Drag.y = self.absolute-position.y + self.mouse-y;
+                        }
                     }
                     double-clicked => {
                         App.act("play", r.uri, 0);
                     }
                     pointer-event(e) => {
+                        if (Drag.list == "library" && e.kind == PointerEventKind.up) {
+                            App.move("library", Drag.from, Drag.gap(r.y + self.mouse-y, 0px, App.arrangeable));
+                        }
+                        if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            Drag.list = "";
+                        }
                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                             App.open-menu(r.uri, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
@@ -922,13 +1008,246 @@ component Sidebar inherits Rectangle {
     }
 }
 
+component PersonRow inherits Rectangle {
+    in property <string> name;
+    in property <string> user;
+    in property <string> tag;
+    in property <image> img;
+    in property <bool> has-img;
+    height: 40px;
+    Cover {
+        x: 0;
+        width: 32px;
+        height: 32px;
+        round: true;
+        glyph: 2;
+        img: root.img;
+        has-img: root.has-img;
+    }
+    Label {
+        x: 42px;
+        y: root.tag == "" ? 0 : 3px;
+        width: parent.width - 42px - 32px;
+        height: root.tag == "" ? parent.height : 18px;
+        text: root.name;
+        font-weight: 600;
+        color: open.has-hover ? Theme.accent : Theme.text;
+    }
+    if root.tag != "": Label {
+        x: 42px;
+        y: 20px;
+        width: parent.width - 42px - 32px;
+        height: 16px;
+        text: root.tag;
+        font-size: 12px;
+        color: Theme.dim;
+    }
+    open := TouchArea {
+        enabled: root.user != "";
+        mouse-cursor: pointer;
+        clicked => {
+            App.act("open", root.user, 0);
+        }
+    }
+    @children
+}
+
+// Jam, and what friends listen to.
+component Together inherits Flickable {
+    content-width: self.width;
+    content-height: all.preferred-height;
+    mouse-drag-pan-enabled: false;
+    all := VerticalLayout {
+        width: root.width;
+        padding: 16px;
+        padding-top: 0;
+        alignment: start;
+        spacing: 20px;
+        Rectangle {
+            border-radius: 10px;
+            background: Theme.raised;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 4px;
+                    Label {
+                        text: App.jam != "" ? App.jam : "Jam";
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: App.jam == "" ? "Listen to the same music together, wherever you are." : App.jam-people.length > 1 ? App.jam-people.length + " people" : "Send the link to let others in.";
+                        color: Theme.dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+                if App.jam == "": Button {
+                    primary: true;
+                    text: App.jam-busy ? "Starting…" : "Start a Jam";
+                    clicked => {
+                        if (!App.jam-busy) {
+                            App.act("start-jam", "", 0);
+                        }
+                    }
+                }
+                if App.jam == "": VerticalLayout {
+                    spacing: 10px;
+                    link := Field {
+                        hint: "Or paste a link to one";
+                        background: Theme.back;
+                        accepted(t) => {
+                            App.act("join-jam", t, 1);
+                            self.text = "";
+                        }
+                    }
+                    if link.text != "": VerticalLayout {
+                        spacing: 8px;
+                        Button {
+                            primary: true;
+                            text: "Listen here";
+                            clicked => {
+                                App.act("join-jam", link.text, 1);
+                                link.text = "";
+                            }
+                        }
+                        Button {
+                            lifted: true;
+                            text: "Listen on their speaker";
+                            clicked => {
+                                App.act("join-jam", link.text, 0);
+                                link.text = "";
+                            }
+                        }
+                    }
+                }
+                if App.jam != "": VerticalLayout {
+                    spacing: 4px;
+                    for p in App.jam-people: PersonRow {
+                        name: p.name;
+                        user: p.user;
+                        tag: p.tag;
+                        img: p.img;
+                        has-img: p.has-img;
+                        if p.removable: IconButton {
+                            x: parent.width - 28px;
+                            icon: Icons.close;
+                            size: 16px;
+                            name: "Remove " + p.name;
+                            clicked => {
+                                App.act("uninvite", p.id, 0);
+                            }
+                        }
+                    }
+                }
+                if App.jam != "" && App.jam-hosting: HorizontalLayout {
+                    Label {
+                        horizontal-stretch: 1;
+                        text: "Others can change what plays";
+                    }
+                    Toggle {
+                        name: "Others can change what plays";
+                        on: !App.jam-queue-only;
+                        toggled(v) => {
+                            App.act("queue-only", "", v ? 0 : 1);
+                        }
+                    }
+                }
+                if App.jam != "": HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        horizontal-stretch: 1;
+                        primary: true;
+                        text: "Copy link";
+                        clicked => {
+                            App.act("invite", "", 0);
+                        }
+                    }
+                    Button {
+                        horizontal-stretch: 1;
+                        lifted: true;
+                        text: App.jam-hosting ? "End Jam" : "Leave Jam";
+                        clicked => {
+                            App.act("leave-jam", "", 0);
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                Label {
+                    horizontal-stretch: 1;
+                    text: "Friend activity";
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                Label {
+                    text: "Your profile";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: mine.has-hover ? Theme.text : Theme.dim;
+                    accessible-role: button;
+                    accessible-action-default => {
+                        App.act("open-me", "", 0);
+                    }
+                    mine := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("open-me", "", 0);
+                        }
+                    }
+                }
+            }
+            if App.friends-note != "": Text {
+                text: App.friends-note;
+                font-size: 13px;
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            for f in App.friends: PersonRow {
+                name: f.name;
+                user: f.user;
+                img: f.img;
+                has-img: f.has-img;
+                tag: " ";
+                Label {
+                    x: parent.width - self.width;
+                    y: 3px;
+                    height: 18px;
+                    text: f.time;
+                    font-size: 12px;
+                    color: f.time == "now" ? Theme.accent : Theme.faint;
+                }
+                Label {
+                    x: 42px;
+                    y: 20px;
+                    width: parent.width - 42px;
+                    height: 16px;
+                    text: f.track;
+                    font-size: 12px;
+                    color: listen.has-hover ? Theme.text : Theme.dim;
+                    listen := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            App.act("play-track", f.uri, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component Panel inherits Rectangle {
     background: Theme.panel;
     Label {
         x: 16px;
         y: App.mac ? 34px : 12px;
         height: 32px;
-        text: App.panel == "queue" ? "Up next" : App.panel == "lyrics" ? "Lyrics" : App.panel == "friends" ? "Friend activity" : "Play on";
+        text: App.panel == "queue" ? "Up next" : App.panel == "lyrics" ? "Lyrics" : App.panel == "friends" ? "Friends" : "Play on";
         font-size: 15px;
         font-weight: 700;
     }
@@ -1069,43 +1388,9 @@ component Panel inherits Rectangle {
                 }
             }
         }
-        if App.panel == "friends": VerticalLayout {
-            padding: 16px;
-            padding-top: 0;
-            alignment: start;
-            spacing: 12px;
-            if App.friends-note != "": Text {
-                text: App.friends-note;
-                font-size: 13px;
-                color: Theme.dim;
-                wrap: word-wrap;
-            }
-            for f in App.friends: VerticalLayout {
-                spacing: 2px;
-                HorizontalLayout {
-                    Label {
-                        text: f.name;
-                        font-weight: 600;
-                        horizontal-stretch: 1;
-                    }
-                    Label {
-                        text: f.time;
-                        font-size: 12px;
-                        color: Theme.faint;
-                    }
-                }
-                Label {
-                    text: f.track;
-                    font-size: 12px;
-                    color: listen.has-hover ? Theme.text : Theme.dim;
-                    listen := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            App.act("play-track", f.uri, 0);
-                        }
-                    }
-                }
-            }
+        if App.panel == "friends": Together {
+            width: 100%;
+            height: 100%;
         }
     }
 }
@@ -1273,11 +1558,11 @@ component PlayerBar inherits Rectangle {
             font-size: 11px;
             color: Theme.dim;
         }
-        if App.remote != "": Label {
+        if App.remote != "" || App.jam != "": Label {
             y: 64px;
             width: 100%;
             height: 14px;
-            text: "Playing on " + App.remote;
+            text: App.jam != "" ? App.jam : "Playing on " + App.remote;
             font-size: 11px;
             color: Theme.accent;
             horizontal-alignment: center;
@@ -1292,7 +1577,7 @@ component PlayerBar inherits Rectangle {
             { id: "lyrics", icon: Icons.lyrics, name: "Lyrics" },
             { id: "queue", icon: Icons.queue, name: "Queue" },
             { id: "devices", icon: Icons.speaker, name: "Devices" },
-            { id: "friends", icon: Icons.friends, name: "Friend activity" },
+            { id: "friends", icon: Icons.friends, name: "Friends and Jam" },
         ]: IconButton {
             icon: b.icon;
             name: b.name;
@@ -1300,6 +1585,14 @@ component PlayerBar inherits Rectangle {
             on: App.panel == b.id;
             clicked => {
                 App.act("panel", b.id, 0);
+            }
+            if b.id == "friends" && App.jam != "": Rectangle {
+                x: 24px;
+                y: 3px;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: Theme.accent;
             }
         }
         IconButton {
@@ -1408,6 +1701,7 @@ component MenuView inherits Rectangle {
                     width: parent.width - 20px;
                     height: 100%;
                     text: m.label;
+                    color: m.on ? Theme.accent : Theme.text;
                 }
                 touch := TouchArea {
                     clicked => {
@@ -1608,13 +1902,14 @@ component NameDialog inherits Rectangle {
     }
     function done() {
         if (name.text != "") {
-            App.act("create", name.text, 0);
+            App.act(App.renaming ? "rename" : "create", App.renaming ? name.text + "\n" + root.about : name.text, 0);
             App.naming = false;
         }
     }
+    property <string> about: App.old-about;
     Rectangle {
         width: 360px;
-        height: 168px;
+        height: App.renaming ? 216px : 168px;
         border-radius: 12px;
         background: Theme.panel;
         TouchArea {}
@@ -1622,7 +1917,7 @@ component NameDialog inherits Rectangle {
             padding: 20px;
             spacing: 14px;
             Label {
-                text: "New playlist";
+                text: App.renaming ? "Edit playlist" : "New playlist";
                 font-size: 16px;
                 font-weight: 700;
             }
@@ -1635,7 +1930,18 @@ component NameDialog inherits Rectangle {
                     App.naming = false;
                 }
                 init => {
+                    self.text = App.renaming ? App.old-name : "";
                     self.focus();
+                }
+            }
+            if App.renaming: Field {
+                hint: "Description";
+                text <=> root.about;
+                accepted => {
+                    root.done();
+                }
+                escaped => {
+                    App.naming = false;
                 }
             }
             HorizontalLayout {
@@ -1649,7 +1955,7 @@ component NameDialog inherits Rectangle {
                 }
                 Button {
                     primary: true;
-                    text: "Create";
+                    text: App.renaming ? "Save" : "Create";
                     clicked => {
                         root.done();
                     }
@@ -1696,6 +2002,10 @@ export component MainWindow inherits Window {
     }
     keys := FocusScope {
         key-pressed(e) => {
+            if (e.modifiers.control && e.text == "q" && !App.mac) {
+                App.act("quit", "", 0);
+                return accept;
+            }
             if (App.stage < 3 && App.stage != 0) {
                 return reject;
             }
@@ -1704,7 +2014,9 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (e.text == Key.Escape) {
-                if (App.menu.length > 0) {
+                if (Drag.list != "") {
+                    Drag.list = "";
+                } else if (App.menu.length > 0) {
                     App.pick("");
                 } else if (App.panel != "") {
                     App.act("panel", App.panel, 0);
@@ -1746,10 +2058,6 @@ export component MainWindow inherits Window {
                 }
                 if (e.text == "r") {
                     App.act("repeat", "", 0);
-                    return accept;
-                }
-                if (e.text == "q" && !App.mac) {
-                    App.act("quit", "", 0);
                     return accept;
                 }
                 if (e.text == ",") {
@@ -1878,6 +2186,19 @@ export component MainWindow inherits Window {
             y: root.height - self.height;
             width: root.width;
             height: 80px;
+        }
+    }
+    if Drag.list != "": Rectangle {
+        x: min(Drag.x + 12px, root.width - self.width - 8px);
+        y: Drag.y + 12px;
+        width: min(260px, dragged.preferred-width + 24px);
+        height: 30px;
+        border-radius: 6px;
+        background: Theme.pressed;
+        dragged := Label {
+            x: 12px;
+            width: parent.width - 24px;
+            text: Drag.title;
         }
     }
     if App.toast != "": Rectangle {
