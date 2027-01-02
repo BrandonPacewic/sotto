@@ -132,7 +132,10 @@ export component Chip inherits Rectangle {
     in property <bool> on;
     callback clicked();
     height: 26px;
-    width: label.preferred-width + 18px;
+    // Gives up some of the space around the text where there is little
+    preferred-width: label.preferred-width + 18px;
+    min-width: label.preferred-width + 10px;
+    horizontal-stretch: 0;
     border-radius: 13px;
     background: root.on ? Theme.text : touch.has-hover ? Theme.pressed : Theme.raised;
     accessible-role: button;

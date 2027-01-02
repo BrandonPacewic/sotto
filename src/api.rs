@@ -14,8 +14,6 @@ use http_body_util::BodyExt;
 use librespot_core::{Error, Session, error::ErrorKind};
 use serde_json::{Value, json};
 
-use crate::soloist::quiet;
-
 const GRAPHQL: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const WEB_PLAYER: &str = "https://open.spotifycdn.com/cdn/build/web-player/";
 /// Looking for new query IDs again, at the soonest.
@@ -214,32 +212,15 @@ impl Api {
 }
 
 /// The web player's page. Spotify serves one without the queries to what it takes for a phone,
-/// and librespot names itself in all its requests; so this goes through the system's curl.
+/// and librespot names itself in all its requests; so this doesn't go through it.
 fn web_player() -> Result<String> {
-    let curl = if cfg!(windows) {
-        "curl.exe"
-    } else {
-        "/usr/bin/curl"
-    };
     let desktop = concat!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0 Sotto/",
         env!("CARGO_PKG_VERSION")
     );
-    let mut command = std::process::Command::new(curl);
-    command.args([
-        "-fsSL",
-        "--compressed",
-        "--max-time",
-        "20",
-        "-A",
-        desktop,
-        "https://open.spotify.com/",
-    ]);
-    let answer = quiet(&mut command).output().map_err(|e| e.to_string())?;
-    if !answer.status.success() {
-        return Err("Spotify's web player can't be reached.".into());
-    }
-    Ok(String::from_utf8_lossy(&answer.stdout).into_owned())
+    let page = crate::web::get("https://open.spotify.com/", desktop)
+        .map_err(|e| format!("Spotify's web player can't be reached. {e}"))?;
+    Ok(String::from_utf8_lossy(&page).into_owned())
 }
 
 /// The hash in the name of the web player's main script, which has a stylesheet for a namesake.

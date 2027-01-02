@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sotto
+GenericName=Music Player
+Comment=Play music from Spotify
+Exec=sotto
+Icon=app.sotto.Sotto
+Categories=AudioVideo;Audio;Player;
+Keywords=Spotify;Music;
+StartupWMClass=app.sotto.Sotto
+StartupNotify=true

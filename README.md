@@ -8,7 +8,7 @@
 
 ## About
 
-`sotto` is a native Spotify client for macOS and Windows, written in Rust and highly optimized for
+`sotto` is a native Spotify client for macOS, Windows and Linux, written in Rust and highly optimized for
 performance. It does most of what Spotify's own app does in a fraction of the memory, and uses next to
 no CPU when idle. Music plays through [Soloist](https://developer.spotify.com/documentation/soloist),
 Spotify's own player without an interface.
@@ -27,10 +27,12 @@ Download the latest version from [Releases](https://github.com/BrandonPacewic/so
 
 - **macOS:** open `Sotto.dmg` and drag Sotto to Applications. Needs Apple Silicon and macOS 13.
 - **Windows:** run `SottoSetup.exe`. It asks nothing and needs no administrator.
+- **Linux:** make `Sotto.AppImage` executable and open it; it adds itself to your apps. Needs a 64-bit
+  Intel or AMD processor, PipeWire or PulseAudio, and Ubuntu 24.04, Debian 13, Fedora 40 or newer.
 
-Neither is signed with a paid certificate, so the first start brings a warning. On macOS open *System
-Settings > Privacy & Security* and choose *Open Anyway*. On Windows choose *More info*, then *Run
-anyway*.
+The first two are not signed with a paid certificate, so their first start brings a warning. On macOS
+open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows choose *More info*,
+then *Run anyway*.
 
 Sotto keeps itself up to date from there. It looks once a day at most, and only when you open it.
 
@@ -39,7 +41,8 @@ Sotto keeps itself up to date from there. It looks once a day at most, and only 
 Once for each computer, in about two minutes:
 
 1. **Sign in.** Sotto opens Spotify's page in the browser; approve it there. Sotto then downloads
-   Soloist from Spotify by itself, and only runs it if Spotify signed it.
+   Soloist from Spotify by itself, and only runs it if Spotify signed it. On Linux, Spotify signs no
+   builds.
 2. **Copy your key.** *Get my key* opens Spotify's page for it. Create one and copy it: Sotto takes
    it from the clipboard. It looks there only while this step is open. Every user needs a key of
    their own, from an account with Premium, and only Soloist keeps it.
@@ -65,7 +68,8 @@ git clone --recurse-submodules https://github.com/BrandonPacewic/sotto.git
 
 On macOS, `packaging/macos/dmg.sh` makes `dist/Sotto.dmg`. On Windows, `packaging/windows/build.sh`
 makes `dist/SottoSetup.exe`; it runs in Git Bash and needs [NSIS](https://nsis.sourceforge.io). It also
-runs on macOS, with `makensis`, `zig` and `cargo-zigbuild`.
+runs on macOS, with `makensis`, `zig` and `cargo-zigbuild`. On Linux, `packaging/linux/build.sh` makes
+`dist/Sotto.AppImage`; it needs `mksquashfs` and the headers of fontconfig.
 
 To work on the looks without an account, `cargo run --features demo` starts Sotto with made-up music.
 `assets/render.sh` makes the picture above from it.

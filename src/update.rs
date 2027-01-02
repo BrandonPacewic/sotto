@@ -5,21 +5,25 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::Duration,
 };
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::soloist::quiet;
+#[cfg(target_os = "linux")]
+use crate::platform;
 #[cfg(target_os = "macos")]
 use crate::soloist::run;
+use crate::web;
 
 const LATEST: &str = "https://api.github.com/repos/BrandonPacewic/sotto/releases/latest";
 const DOWNLOADS: &str = "https://github.com/BrandonPacewic/sotto/releases/download/";
 const ASSET: &str = if cfg!(windows) {
     "SottoSetup.exe"
+} else if cfg!(target_os = "linux") {
+    "Sotto.AppImage"
 } else {
     "Sotto.dmg"
 };
@@ -47,6 +51,14 @@ pub struct Ready {
 
 /// The app this runs from. `None` when it isn't installed as one, as with `cargo run`.
 fn home() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return platform::app_image();
+    #[cfg(not(target_os = "linux"))]
+    installed()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn installed() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
     if cfg!(windows) {
         let folder = program.parent()?;
@@ -78,7 +90,7 @@ pub fn possible() -> bool {
 /// Looks for a newer release and fetches it. Takes a while: not for the main thread.
 pub fn look(cache: &Path) -> Update {
     let found = || -> Result<Update, String> {
-        let answer = fetch(LATEST, &[])?;
+        let answer = fetch(LATEST)?;
         let release: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
         let Some((version, url, digest)) = newer(&release, env!("CARGO_PKG_VERSION")) else {
             return Ok(Update::Latest);
@@ -87,12 +99,11 @@ pub fn look(cache: &Path) -> Update {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file = dir.join(ASSET);
-        fetch(&url, &["-o".as_ref(), file.as_os_str()])?;
-        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let bytes = fetch(&url)?;
         if hex(&Sha256::digest(&bytes)) != digest {
-            let _ = std::fs::remove_file(&file);
             return Err("The update didn't arrive intact.".into());
         }
+        std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
         drop(bytes);
         let file = unpack(file, &version)?;
         Ok(Update::Ready(Ready { version, file }))
@@ -127,36 +138,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// By the system's curl, which follows redirects and knows the system's proxy and certificates.
-fn fetch(url: &str, more: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
-    let curl = if cfg!(windows) {
-        "curl.exe"
-    } else {
-        "/usr/bin/curl"
-    };
-    let mut command = Command::new(curl);
-    command
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "300",
-        ])
-        .args(["-A", concat!("Sotto/", env!("CARGO_PKG_VERSION"))])
-        .args(more)
-        .arg(url);
-    let answer = quiet(&mut command)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !answer.status.success() {
-        log::info!("{url}: {}", String::from_utf8_lossy(&answer.stderr).trim());
-        return Err("GitHub can't be reached.".into());
-    }
-    Ok(answer.stdout)
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    web::get(url, concat!("Sotto/", env!("CARGO_PKG_VERSION"))).map_err(|e| {
+        log::info!("{url}: {e}");
+        "GitHub can't be reached.".into()
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -215,20 +201,23 @@ pub fn install(update: &Ready, again: bool) -> Result<(), String> {
         }
         setup.spawn().map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
         let swapped = swap(&home, &update.file);
         // Even if it stays the old one
         if again {
-            // Once this one has ended: until then macOS would just show it
-            let wait =
-                "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$2\"";
+            // Once this one has ended: until then it would just be shown
+            let wait = if cfg!(target_os = "macos") {
+                "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$2\""
+            } else {
+                "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec \"$2\""
+            };
             Command::new("/bin/sh")
                 .args(["-c", wait, "sh", &std::process::id().to_string()])
                 .arg(&home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -238,7 +227,7 @@ pub fn install(update: &Ready, again: bool) -> Result<(), String> {
 }
 
 /// Puts `new` where `old` is, or leaves everything as it was.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn swap(old: &Path, new: &Path) -> Result<(), String> {
     let aside = new.with_file_name("previous.app");
     let _ = std::fs::remove_dir_all(&aside);
@@ -256,6 +245,26 @@ fn swap(old: &Path, new: &Path) -> Result<(), String> {
     }
     // The programs in it still run; the files go when they end
     let _ = std::fs::remove_dir_all(&aside);
+    Ok(())
+}
+
+/// Puts `new` where `old` is, or leaves everything as it was. The running one keeps its file.
+#[cfg(target_os = "linux")]
+fn swap(old: &Path, new: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    // Next to it first: only within a disk does a file take another's place at once
+    let near = old.with_extension("new");
+    let put = || {
+        std::fs::copy(new, &near)?;
+        std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&near, old)
+    };
+    put().map_err(|e| {
+        log::warn!("update: {e}");
+        let _ = std::fs::remove_file(&near);
+        format!("Sotto can't be replaced at {}.", old.display())
+    })?;
+    let _ = std::fs::remove_file(new);
     Ok(())
 }
 
@@ -304,7 +313,28 @@ mod tests {
         assert_eq!(hex(&Sha256::digest(b"")), empty);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_swap_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sotto-swap-{}", std::process::id()));
+        let (old, new) = (
+            dir.join("My Sotto.AppImage"),
+            dir.join("cache/Sotto.AppImage"),
+        );
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        assert!(swap(&old, &dir.join("cache/missing")).is_err());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
+        swap(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "new");
+        assert_eq!(old.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_failed_swap_changes_nothing() {
         let dir = std::env::temp_dir().join(format!("sotto-swap-{}", std::process::id()));

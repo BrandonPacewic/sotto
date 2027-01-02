@@ -1,4 +1,4 @@
-//! What differs between macOS and Windows.
+//! What differs between macOS, Windows and Linux.
 
 use std::path::PathBuf;
 
@@ -6,7 +6,9 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 
 /// Tells when the window is covered, minimised or back in view.
 pub fn watch(window: &slint::Window, seen: impl Fn(bool) + 'static) {
-    window.on_winit_window_event(move |_, event| {
+    window.on_winit_window_event(move |_window, event| {
+        #[cfg(target_os = "linux")]
+        dark(_window, event);
         match event {
             winit::event::WindowEvent::Occluded(hidden) => seen(!hidden),
             // Windows doesn't report occlusion, only a minimised window's empty size
@@ -17,6 +19,22 @@ pub fn watch(window: &slint::Window, seen: impl Fn(bool) + 'static) {
         }
         EventResult::Propagate
     });
+}
+
+/// Keeps the title bar as dark as the rest, which otherwise follows the system.
+#[cfg(target_os = "linux")]
+fn dark(window: &slint::Window, event: &winit::event::WindowEvent) {
+    use winit::{
+        event::WindowEvent::{Focused, Resized},
+        window::Theme,
+    };
+    if matches!(event, Focused(_) | Resized(_)) {
+        window.with_winit_window(|w| {
+            if w.theme() != Some(Theme::Dark) {
+                w.set_theme(Some(Theme::Dark));
+            }
+        });
+    }
 }
 
 pub fn to_front(window: &slint::Window) {
@@ -57,6 +75,7 @@ pub fn on_screen(window: &slint::Window) {
 
 /// The window Windows ties the media keys to. Sotto's own comes and goes, so this is one that
 /// never shows and lasts as long as the program.
+#[cfg(not(target_os = "linux"))]
 pub fn media_window() -> Option<*mut std::ffi::c_void> {
     #[cfg(windows)]
     {
@@ -133,10 +152,18 @@ pub fn dirs() -> (PathBuf, PathBuf) {
         )
     } else {
         (
-            var("HOME").join(".local/share/sotto"),
-            var("HOME").join(".cache/sotto"),
+            xdg("XDG_DATA_HOME", ".local/share").join("sotto"),
+            xdg("XDG_CACHE_HOME", ".cache").join("sotto"),
         )
     }
+}
+
+/// A folder of the user's that may have been moved, and where it is otherwise.
+fn xdg(name: &str, usual: &str) -> PathBuf {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(usual))
 }
 
 /// Runs something that lets go of system objects, and has them gone when it returns.
@@ -176,6 +203,11 @@ pub fn release_memory() {
         let freed = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         log::debug!("gave back {} KB", freed / 1024);
     }
+    #[cfg(target_os = "linux")]
+    // SAFETY: a plain call
+    unsafe {
+        libc::malloc_trim(0);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::{
@@ -197,6 +229,93 @@ pub fn release_memory() {
                 size_of_val(&info),
             );
         }
+    }
+}
+
+/// What Sotto is called on a Linux desktop.
+#[cfg(target_os = "linux")]
+pub const APP_ID: &str = "app.sotto.Sotto";
+
+/// The AppImage this runs from. Programs started from another one inherit its variables.
+#[cfg(target_os = "linux")]
+pub fn app_image() -> Option<PathBuf> {
+    let inside = PathBuf::from(std::env::var_os("APPDIR")?);
+    let program = std::env::current_exe().ok()?;
+    program
+        .starts_with(inside)
+        .then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
+}
+
+/// Puts an AppImage among the user's apps, as nothing else does that. Follows it when it moves.
+#[cfg(target_os = "linux")]
+pub fn add_to_apps() {
+    let Some(image) = app_image() else { return };
+    // SAFETY: a valid, terminated name. Lists of what runs would have "AppRun" otherwise.
+    unsafe { libc::prctl(libc::PR_SET_NAME, c"sotto".as_ptr()) };
+    let share = xdg("XDG_DATA_HOME", ".local/share");
+    let put = |file: PathBuf, content: &[u8]| {
+        if std::fs::read(&file).is_ok_and(|old| old == content) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(file.parent().unwrap_or(&share))?;
+        std::fs::write(file, content)
+    };
+    let entry = include_str!("../packaging/linux/app.sotto.Sotto.desktop").replace(
+        "Exec=sotto",
+        &format!("TryExec={}\nExec={}", image.display(), exec(&image)),
+    );
+    let icon = include_bytes!("../packaging/linux/app.sotto.Sotto.png");
+    let done = put(
+        share.join(format!("icons/hicolor/256x256/apps/{APP_ID}.png")),
+        icon,
+    )
+    .and_then(|()| {
+        put(
+            share.join(format!("applications/{APP_ID}.desktop")),
+            entry.as_bytes(),
+        )
+    });
+    if let Err(e) = done {
+        log::warn!("not added to the apps: {e}");
+    }
+}
+
+/// A path as the `Exec` of a desktop entry wants it: quoted, and then escaped as all its values.
+#[cfg(target_os = "linux")]
+fn exec(path: &std::path::Path) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str(r"\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    quoted + "\""
+}
+
+/// Has a program end when Sotto does, however that comes about, and finds it a library that not
+/// every system has.
+#[cfg(target_os = "linux")]
+pub fn tie(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    if app_image().is_some()
+        && let Some(inside) = std::env::var_os("APPDIR")
+    {
+        let mut path = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+        if !path.is_empty() {
+            path.push(":");
+        }
+        path.push(PathBuf::from(inside).join("usr/lib"));
+        command.env("LD_LIBRARY_PATH", path);
+    }
+    // SAFETY: a plain system call, as is allowed between fork and exec
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
     }
 }
 
@@ -236,6 +355,8 @@ pub fn first() -> bool {
 pub fn computer() -> String {
     let name = if cfg!(windows) {
         std::env::var("COMPUTERNAME").ok()
+    } else if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
     } else {
         let asked = std::process::Command::new("/usr/sbin/scutil")
             .args(["--get", "ComputerName"])
@@ -253,6 +374,13 @@ pub fn has_spotify() -> bool {
         let mut c = std::process::Command::new("reg.exe");
         c.args(["query", r"HKCR\spotify"]);
         c
+    } else if cfg!(target_os = "linux") {
+        let mut c = std::process::Command::new("sh");
+        c.args([
+            "-c",
+            "xdg-mime query default x-scheme-handler/spotify | grep .",
+        ]);
+        c
     } else {
         let mut c = std::process::Command::new("/usr/bin/open");
         c.args(["-Ra", "Spotify"]);
@@ -267,6 +395,8 @@ pub fn has_spotify() -> bool {
 pub fn open_page(url: &'static str) {
     let program = if cfg!(windows) {
         "explorer.exe"
+    } else if cfg!(target_os = "linux") {
+        "xdg-open"
     } else {
         "/usr/bin/open"
     };
@@ -297,8 +427,26 @@ pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAt
         let icon = |size| Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok();
         a.with_window_icon(icon(32)).with_taskbar_icon(icon(256))
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    a
+    #[cfg(target_os = "linux")]
+    {
+        use winit::{platform::wayland::WindowAttributesExtWayland, window::Icon};
+        let icon = Icon::from_rgba(bars().to_vec(), 32, 32).ok();
+        a.with_name(APP_ID, "sotto").with_window_icon(icon)
+    }
+}
+
+/// Three bars, like the app's icon: 32 by 32 pixels of red, green, blue and alpha.
+#[cfg(not(target_os = "macos"))]
+pub fn bars() -> [u8; 32 * 32 * 4] {
+    let mut pixels = [0; 32 * 32 * 4];
+    for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 32, i / 32);
+        let bar = [(4..10, 12..20), (13..19, 5..27), (22..28, 9..23)];
+        if bar.iter().any(|(w, h)| w.contains(&x) && h.contains(&y)) {
+            p.copy_from_slice(&[0xf2, 0xb8, 0x4b, 0xff]);
+        }
+    }
+    pixels
 }
 
 /// Has a click on the Dock icon open the window again, and the app end properly when it is quit
@@ -360,5 +508,17 @@ pub fn on_reopen_and_quit() {
         );
         app.setDelegate(None);
         app.setDelegate(Some(&delegate));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::exec;
+
+    #[test]
+    fn any_path_can_be_started() {
+        let of = |p: &str| exec(p.as_ref());
+        assert_eq!(of("/a b/Sotto.AppImage"), r#""/a b/Sotto.AppImage""#);
+        assert_eq!(of(r#"/100%/$x`"\"#), r#""/100%%/\\$x\\`\\"\\\\""#);
     }
 }

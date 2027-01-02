@@ -94,6 +94,7 @@ export global App {
     in property <length> menu-y;
     in-out property <bool> naming;
     in property <bool> mac;
+    in property <bool> linux;
     // settings
     in property <bool> normalise;
     in property <bool> background;
@@ -583,7 +584,7 @@ component SettingsView inherits Rectangle {
             }
             SettingRow {
                 name: "Keep playing when the window is closed";
-                about: App.mac ? "Click Sotto in the Dock to open it again." : "Click Sotto in the notification area to open it again.";
+                about: App.mac ? "Click Sotto in the Dock to open it again." : App.linux ? "Open Sotto again to get back to it." : "Click Sotto in the notification area to open it again.";
                 Toggle {
                     name: "Keep playing when the window is closed";
                     on: App.background;
@@ -1353,7 +1354,7 @@ component Welcome inherits Rectangle {
             }
         }
         Label {
-            text: App.sign-in-note != "" ? App.sign-in-note : "Opens your browser. You need Spotify Premium. Sotto then downloads Spotify's player, 11 MB.";
+            text: App.sign-in-note != "" ? App.sign-in-note : "Opens your browser. You need Spotify Premium. Sotto then downloads Spotify's player, " + (App.linux ? "14" : "11") + " MB.";
             font-size: 12px;
             color: Theme.dim;
             horizontal-alignment: center;
@@ -1524,7 +1525,7 @@ component PlayerDialog inherits Rectangle {
             Step {
                 number: "1";
                 text: root.keyed ? "Key added" : "Copy your key";
-                about: "Sign in on Spotify's page, create a key and copy it. Sotto picks it up by itself." + (App.mac ? " If your Mac asks to let Sotto find devices on your network, allow it." : " If Windows asks about network access for Soloist, allow it.");
+                about: "Sign in on Spotify's page, create a key and copy it. Sotto picks it up by itself." + (App.mac ? " If your Mac asks to let Sotto find devices on your network, allow it." : App.linux ? "" : " If Windows asks about network access for Soloist, allow it.");
                 now: App.player == 2;
                 done: root.keyed;
                 if App.player == 2: VerticalLayout {
@@ -1557,7 +1558,7 @@ component PlayerDialog inherits Rectangle {
                 now: App.player == 3 || App.player == 4;
                 done: App.player == 5;
                 if App.player == 4: Text {
-                    text: "Not in the list? Start a song in Spotify first. " + (App.mac ? "Sotto also has to be on in System Settings, under Privacy & Security, Local Network." : "From a phone, Windows Firewall has to allow Soloist; the Spotify app on this computer finds it either way.");
+                    text: "Not in the list? Start a song in Spotify first. " + (App.mac ? "Sotto also has to be on in System Settings, under Privacy & Security, Local Network." : App.linux ? "A firewall, a VPN or another network can also hide it." : "From a phone, Windows Firewall has to allow Soloist; the Spotify app on this computer finds it either way.");
                     font-size: 12px;
                     color: Theme.faint;
                     wrap: word-wrap;

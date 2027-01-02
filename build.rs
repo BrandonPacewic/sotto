@@ -1,9 +1,9 @@
 fn main() {
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let file = if windows {
-        "ui/windows.slint"
-    } else {
+    let file = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         "ui/main.slint"
+    } else {
+        "ui/tray.slint"
     };
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent-dark".into())

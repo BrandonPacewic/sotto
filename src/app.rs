@@ -11,12 +11,15 @@ use std::{
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
+#[cfg(target_os = "linux")]
+use crate::bus::Media;
+#[cfg(not(target_os = "linux"))]
+use crate::media::Media;
 use crate::{
     App as Ui, CardData, DeviceData, FriendData, HeroData, MainWindow, MenuEntry, RowData,
     engine::{Cmd, Content, DJ, Event, LIKED, PAGE, Place, Playback},
     images::Key,
     list::{GRID, Kind, Line, List},
-    media::Media,
     model::{Card, Lyrics, Track, clock},
     platform,
     settings::Settings,
@@ -309,6 +312,7 @@ impl App {
         window.set_start_height(self.settings.height);
         let ui = window.global::<Ui>();
         ui.set_mac(cfg!(target_os = "macos"));
+        ui.set_linux(cfg!(target_os = "linux"));
         ui.set_version(env!("CARGO_PKG_VERSION").into());
         ui.on_act(|what, arg, n| with(move |a| a.act(&what, &arg, n)));
         ui.on_scrolled(|which, y| with(move |a| a.scrolled(&which, y)));

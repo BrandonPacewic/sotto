@@ -47,6 +47,10 @@ pub struct Files {
 
 pub const ARCHIVE: &str = if cfg!(windows) {
     "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz"
+} else if cfg!(target_os = "linux") {
+    "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz"
 } else {
     "https://soloist-builds.spotifycdn.com/soloist_release_osx_arm64.tar.gz"
 };
@@ -117,6 +121,8 @@ impl Files {
         // Both systems come with a tar that reads zip files as well
         let tar = if cfg!(windows) {
             "tar.exe"
+        } else if cfg!(target_os = "linux") {
+            "tar"
         } else {
             "/usr/bin/tar"
         };
@@ -211,9 +217,10 @@ fn signed(program: &Path) -> bool {
     .is_ok()
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Spotify signs no builds for Linux: that they come from its own address has to do.
+#[cfg(target_os = "linux")]
 fn signed(_: &Path) -> bool {
-    false
+    true
 }
 
 /// A running player. Dropping it ends it.
@@ -346,6 +353,10 @@ fn end_leftover(files: &Files) {
     #[cfg(unix)]
     {
         // The number may belong to something else by now
+        #[cfg(target_os = "linux")]
+        let ours = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .is_ok_and(|p| p.ends_with("soloist/soloist"));
+        #[cfg(not(target_os = "linux"))]
         let ours = Command::new("/bin/ps")
             .args(["-o", "comm=", "-p", &pid.to_string()])
             .output()
@@ -385,7 +396,10 @@ async fn live(
     if let Err(e) = private_dir(&files.data).and_then(|()| private_dir(&files.cache)) {
         return Setup::Failed(e);
     }
-    let started = quiet(&mut Command::new(files.program()))
+    let mut command = Command::new(files.program());
+    #[cfg(target_os = "linux")]
+    crate::platform::tie(&mut command);
+    let started = quiet(&mut command)
         .args([
             "--device-name",
             &options.name,

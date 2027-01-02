@@ -2,12 +2,15 @@
 
 mod api;
 mod app;
+#[cfg(target_os = "linux")]
+mod bus;
 #[cfg(feature = "demo")]
 mod demo;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod engine;
 mod images;
 mod list;
+#[cfg(not(target_os = "linux"))]
 mod media;
 mod model;
 mod platform;
@@ -15,6 +18,7 @@ mod settings;
 mod soloist;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod update;
+mod web;
 
 use std::sync::Arc;
 
@@ -22,10 +26,16 @@ slint::include_modules!();
 
 fn main() {
     env_logger::init();
+    #[cfg(target_os = "linux")]
+    use bus::first;
     #[cfg(windows)]
-    if !platform::first() {
+    use platform::first;
+    #[cfg(not(target_os = "macos"))]
+    if !first() {
         return;
     }
+    #[cfg(target_os = "linux")]
+    platform::add_to_apps();
     let (data, cache) = platform::dirs();
     platform::on_crash(data.join("crash.txt"));
     let settings_file = data.join("settings.json");
@@ -51,7 +61,7 @@ fn main() {
     let updates = cache.clone();
     let (tx, engine) = spawn(engine::Dirs { data, cache }, settings.clone(), emit);
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     let _tray = tray(tx.clone());
     app::start(tx, engine, settings, settings_file, updates);
     #[cfg(target_os = "macos")]
@@ -63,12 +73,13 @@ fn main() {
     app::finish();
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn tray(tx: tokio::sync::mpsc::UnboundedSender<engine::Cmd>) -> Option<Tray> {
     let tray = Tray::new()
         .inspect_err(|e| log::warn!("no tray icon: {e}"))
         .ok()?;
-    tray.set_picture(icon());
+    let picture = slint::SharedPixelBuffer::clone_from_slice(&platform::bars(), 32, 32);
+    tray.set_picture(slint::Image::from_rgba8_premultiplied(picture));
     tray.on_show(|| app::with(app::App::show));
     tray.on_toggle(move || {
         let _ = tx.send(engine::Cmd::Toggle);
@@ -77,23 +88,4 @@ fn tray(tx: tokio::sync::mpsc::UnboundedSender<engine::Cmd>) -> Option<Tray> {
         let _ = slint::quit_event_loop();
     });
     Some(tray)
-}
-
-/// Three bars, like the app's icon.
-#[cfg(windows)]
-fn icon() -> slint::Image {
-    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(32, 32);
-    for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = (i % 32, i / 32);
-        let bar = [(4..10, 12..20), (13..19, 5..27), (22..28, 9..23)];
-        if bar.iter().any(|(w, h)| w.contains(&x) && h.contains(&y)) {
-            *p = slint::Rgba8Pixel {
-                r: 0xf2,
-                g: 0xb8,
-                b: 0x4b,
-                a: 0xff,
-            };
-        }
-    }
-    slint::Image::from_rgba8_premultiplied(pixels)
 }
