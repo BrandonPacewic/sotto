@@ -518,7 +518,6 @@ async fn connected(
         },
         local: false,
         device: None,
-        resolving: None,
         queue: vec![],
         liked: "".into(),
         resolved: mpsc::unbounded_channel(),
@@ -655,8 +654,6 @@ struct State {
     local: bool,
     /// The other device in use, if any.
     device: Option<Box<str>>,
-    /// The track whose details were asked for.
-    resolving: Option<Box<str>>,
     queue: Vec<String>,
     /// Spotify plays the liked songs from a hidden playlist, each user's own.
     liked: Box<str>,
@@ -869,10 +866,6 @@ impl State {
     }
 
     fn resolve(&mut self, uri: &str) {
-        if self.resolving.as_deref() == Some(uri) {
-            return;
-        }
-        self.resolving = Some(uri.into());
         let (shared, uri, tx) = (
             self.shared.clone(),
             uri.to_string(),
