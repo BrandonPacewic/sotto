@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sotto: a light Spotify client for Mac and Windows</title>
-<meta name="description" content="A native Spotify client for Mac and Windows, highly optimized for performance.">
+<title>Sotto: a light Spotify client for Mac, Windows and Linux</title>
+<meta name="description" content="A native Spotify client for Mac, Windows and Linux, highly optimized for performance.">
 <meta name="theme-color" content="#0f1012">
 <meta property="og:title" content="Sotto">
-<meta property="og:description" content="A native Spotify client for Mac and Windows, highly optimized for performance.">
+<meta property="og:description" content="A native Spotify client for Mac, Windows and Linux, highly optimized for performance.">
 <meta property="og:image" content="https://brandonpacewic.github.io/sotto/social.jpg">
 <meta property="og:url" content="https://brandonpacewic.github.io/sotto/">
 <meta name="twitter:card" content="summary_large_image">
@@ -47,8 +47,11 @@ h1 em { color: var(--accent); white-space: nowrap; padding-right: .04em; }
 .button:hover { background: #ffca63; }
 .button:focus-visible { border-radius: 99px; }
 .small { color: var(--dim); font-size: .9375rem; margin-top: 1.1rem; }
-.mac .win, .win-pc .mac-only { display: none; }
-html:not(.mac):not(.win-pc) .one { display: none; }
+.small i { font-style: normal; }
+html:not([class]) .small { display: none; }
+.mac .button:not([data-for=mac]), .windows .button:not([data-for=windows]), .linux .button:not([data-for=linux]) { display: none; }
+.mac .small [data-for=mac], .windows .small [data-for=windows], .linux .small [data-for=linux] { display: none; }
+.mac .small i:first-of-type, .windows .small i:first-of-type, .linux .small i:last-of-type { display: none; }
 
 .shot { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 2rem 5rem -1rem #000; }
 
@@ -62,7 +65,7 @@ footer { color: var(--dim); font-size: .875rem; text-align: center; padding: 2.5
 (() => {
   const n = navigator, on = (n.userAgentData?.platform || n.platform || "") + " " + n.userAgent;
   // An iPad says it is a Mac, but no Mac has a touch screen
-  const kind = /android|iphone|ipad|ipod/i.test(on) ? "" : /mac/i.test(on) && !(n.maxTouchPoints > 1) ? "mac" : /win/i.test(on) ? "win-pc" : "";
+  const kind = /android|iphone|ipad|ipod/i.test(on) ? "" : /mac/i.test(on) && !(n.maxTouchPoints > 1) ? "mac" : /win/i.test(on) ? "windows" : /linux x86_64/i.test(on) ? "linux" : "";
   if (kind) document.documentElement.classList.add(kind);
 })();
 </script>
@@ -74,13 +77,11 @@ footer { color: var(--dim); font-size: .875rem; text-align: center; padding: 2.5
     <h1>Spotify, <em>sotto voce</em></h1>
     <p class="lead">A native client, highly optimized for performance.</p>
     <p class="get">
-      <a class="button mac-only" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Download for Mac</a>
-      <a class="button win" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Download for Windows</a>
+      <a class="button" data-for="mac" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Download for Mac</a>
+      <a class="button" data-for="windows" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Download for Windows</a>
+      <a class="button" data-for="linux" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.AppImage">Download for Linux</a>
     </p>
-    <p class="small">
-      <span class="one mac-only">Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Windows</a></span>
-      <span class="one win">Also for <a href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Mac</a></span>
-    </p>
+    <p class="small">Also for <a data-for="mac" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.dmg">Mac</a><i> and </i><a data-for="windows" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/SottoSetup.exe">Windows</a><i> and </i><a data-for="linux" href="https://github.com/BrandonPacewic/sotto/releases/latest/download/Sotto.AppImage">Linux</a></p>
   </header>
 
   <img class="shot" src="sotto.webp" width="2000" height="1259" alt="Sotto playing a playlist, with the library on the left and the song’s lyrics on the right">
